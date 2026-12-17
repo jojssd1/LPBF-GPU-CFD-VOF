@@ -1,0 +1,43 @@
+{
+  "case_id": "NIST_AMB2018_02_AMMT_CaseB",
+  "power_W": 179.2,
+  "command_power_W": 195.0,
+  "speed_mm_s": 800.0,
+  "material": "IN625",
+  "material_card": "data/in625_amb2018_v1.json",
+  "eta": 0.2802,
+  "r_surface_um": 85.0,
+  "a_x_um": 85.0,
+  "a_y_um": 85.0,
+  "beam_tilt_deg": 0.0,
+  "wavelength_nm": 1070.0,
+  "n_refract": 3.0,
+  "k_extinct": 5.18,
+  "rho_liquid_kg_per_m3": 7640.0,
+  "rho_gas_kg_per_m3": 76.4,
+  "sigma_N_per_m": 1.82,
+  "dgamma_dT_N_per_m_K": -0.00037,
+  "mu_Pa_s": 0.0053,
+  "T_boil_K": 3188.0,
+  "L_vap_J_per_kg": 6360000.0,
+  "M_mol_kg_per_mol": 0.05968,
+  "T0_K": 298.15,
+  "experimental_reference": {
+    "width_um": 123.5,
+    "width_sd_um": 6.5,
+    "depth_um": 36.0,
+    "depth_sd_um": 1.9,
+    "length_um": 359.0,
+    "length_sd_um": 20.0,
+    "cooling_rate_C_per_s": 1080000.0,
+    "cooling_rate_sd_C_per_s": 588000.0,
+    "bead_height_z_um": 1.657,
+    "bead_height_z_sd_um": 1.221,
+    "source": "NIST AMB2018-02 AMMT Challenge Data (Case B: 195 W cmd / 179.2 W true, 800 mm/s, D4sigma=170 um, 320-grit bare IN625)"
+  },
+  "simulation_hint": {
+    "suggested_dt_s": 5e-08,
+    "suggested_target_time_us": 600.0
+  },
+  "provenance": "NIST AM-Bench AMB2018-02 AMMT zero-fitting baseline (Special Metals / Capriccioli / Ricker 2020 / Ye 2019)"
+}

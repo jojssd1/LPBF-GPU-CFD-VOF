@@ -1,0 +1,18 @@
+{
+  "case_id": "NIST_AMB2022_Ti64_Spot",
+  "power_W": 101.9,
+  "speed_mm_s": 0.0,
+  "eta": 0.3534,
+  "r_surface_um": 61.25,
+  "a_x_um": 61.25,
+  "a_y_um": 61.25,
+  "beam_tilt_deg": 7.0,
+  "wavelength_nm": 1070.0,
+  "sigma_N_per_m": 1.65,
+  "mu_Pa_s": 0.0045,
+  "T0_K": 300.0,
+  "power_csv": "data/nist_amb2022/Spot_on_Bare_Metal_Calibrated_Absorption_Data.csv",
+  "sample_thickness_y_um": 300.0,
+  "source": "NIST A-AMB2022-01 (DOI: 10.18434/mds2-2525), Ti-6Al-4V SRM 654b bare plate, stationary spot (~2 ms), D(1/e^2)=122.5 um, 7 deg incidence",
+  "raytrace_ell_um": 0.0
+}

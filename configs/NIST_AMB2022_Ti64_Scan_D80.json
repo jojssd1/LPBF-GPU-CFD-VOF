@@ -1,0 +1,18 @@
+{
+  "case_id": "NIST_AMB2022_Ti64_Scan_D80",
+  "power_W": 196.2,
+  "speed_mm_s": 700.0,
+  "eta": 0.2993,
+  "r_surface_um": 40.0,
+  "a_x_um": 40.0,
+  "a_y_um": 40.0,
+  "beam_tilt_deg": 7.0,
+  "wavelength_nm": 1070.0,
+  "sigma_N_per_m": 1.65,
+  "mu_Pa_s": 0.0045,
+  "T0_K": 300.0,
+  "power_csv": "data/nist_amb2022/Scan_on_Bare_Metal_Calibrated_Absorption_Data.csv",
+  "sample_thickness_y_um": 300.0,
+  "source": "NIST A-AMB2022-01 (DOI: 10.18434/mds2-2525) Ti64 700 mm/s zero-fitting optical check with D_eff=80 um (r0=40 um) & flat k=5.15 (A0=0.2993)",
+  "raytrace_ell_um": 0.0
+}

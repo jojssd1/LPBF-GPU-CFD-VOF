@@ -1,0 +1,1433 @@
+{
+  "schema_version": 1,
+  "status": "research_candidate_not_calibrated_not_imported",
+  "date": "2026-10-12",
+  "model": "Ti_Al_V_surface_evaporation",
+  "experiment": {
+    "shielding_gas": "argon",
+    "gauge_pressure_approx_Pa": 1000,
+    "absolute_total_pressure_approx_Pa": 102000,
+    "pressure_source": "user_confirmed",
+    "tracks": "single",
+    "spot_radius_m": 4e-05
+  },
+  "thermodynamics": {
+    "R_J_mol_K": 8.31446261815324,
+    "standard_pressure_Pa": 100000.0,
+    "data_selection": {
+      "primary_pure_element_source": "NIST_JANAF",
+      "Al_Antoine_role": "discrepancy_audit_only_not_used_in_model",
+      "selection_authority": "user_instruction_2026-10-12",
+      "discrepancy_cause_resolved": false
+    },
+    "high_temperature_extension": {
+      "status": "consistency_checks_passed_high_T_experimental_validation_not_established",
+      "method": "JANAF_3000K_H_S_anchor_plus_official_NASA_CEA_AL(L)_Cp",
+      "selected_route": "public_NIST_NASA_data; JMatPro route abandoned by user after errors",
+      "JMatPro_results_used": false,
+      "NASA_AL_liquid": {
+        "species": "AL(L)",
+        "source_comment": "Liquid. Ref-Elm. Cox,1989 p217.",
+        "reference_code": "coda89",
+        "phase_code": 2,
+        "molar_mass_g_mol": 26.981538,
+        "format": "NASA_Glenn_7_coefficient_plus_b1_b2",
+        "database_function_range_K": [
+          933.61,
+          6000.0
+        ],
+        "intervals": [
+          {
+            "T_min_K": 933.61,
+            "T_max_K": 6000.0,
+            "a1_to_a7": [
+              0.0,
+              0.0,
+              3.81862551,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "b1_b2": [
+              -95.7632316,
+              -17.5255342
+            ]
+          }
+        ]
+      },
+      "NASA_raw_H_S_used_without_reference_alignment": false,
+      "anchor_temperature_K": 3000,
+      "liquid_anchor": {
+        "Cp_J_mol_K": 31.751,
+        "H_J_mol": 94307.0,
+        "S_J_mol_K": 108.281
+      },
+      "candidate_check_range_K": [
+        1900,
+        4500
+      ],
+      "checks": {
+        "anchor_pressure_relative_error": 0.0,
+        "interface_H_S_continuity": "exact by construction; both increments vanish at 3000 K",
+        "interface_Cp_relative_jump": 3.719392707801639e-05,
+        "pressure_relative_change_across_3000K_plus_minus_0_0001K": 7.796591601216818e-07,
+        "max_dlnp_dT_vs_deltaH_over_RT2_relative_error": 2.5905766420919463e-10,
+        "max_liquid_dH_dT_vs_Cp_relative_error": 1.0771650238439179e-10,
+        "max_liquid_dS_dT_vs_Cp_over_T_relative_error": 6.03286531841718e-10,
+        "max_1900_3000K_pressure_drift_vs_raw_JANAF_relative": 0.00018347449217315237,
+        "max_3000_4500K_gas_H_integration_error_vs_raw_JANAF_J_mol": 2.2999999999883585,
+        "max_3000_4500K_gas_S_integration_error_vs_raw_JANAF_J_mol_K": 0.001215023400931159,
+        "pressure_strictly_increasing": true,
+        "deltaH_positive": true
+      },
+      "high_T_experimental_validation_established": false,
+      "default_baseline_range_unchanged_until_explicit_extension_selection": true,
+      "extended_diagnostic_tables": {
+        "Ti": {
+          "molar_mass_kg_mol": 0.047867,
+          "range_K": [
+            1900,
+            4500
+          ],
+          "interpolation_policy": "JANAF_deltaCp_integrated_anchor_3000K",
+          "Cp_integrated_nodes": [
+            {
+              "T_K": 1900.0,
+              "delta_Cp_J_mol_K": -23.238000000000003,
+              "delta_H_vap_J_mol": 441467.35000000003,
+              "delta_S_vap_J_mol_K": 125.05237428901867,
+              "p_pure_Pa": 0.2485375277623043,
+              "L_vap_J_kg": 9222791.27582677
+            },
+            {
+              "T_K": 2000.0,
+              "delta_Cp_J_mol_K": -22.708000000000002,
+              "delta_H_vap_J_mol": 439170.05000000005,
+              "delta_S_vap_J_mol_K": 123.87389723955815,
+              "p_pure_Pa": 1.0015238853616935,
+              "L_vap_J_kg": 9174797.877452107
+            },
+            {
+              "T_K": 2100.0,
+              "delta_Cp_J_mol_K": -22.157000000000004,
+              "delta_H_vap_J_mol": 436926.80000000005,
+              "delta_S_vap_J_mol_K": 122.77930258245155,
+              "p_pure_Pa": 3.5112402717414706,
+              "L_vap_J_kg": 9127933.649487121
+            },
+            {
+              "T_K": 2200.0,
+              "delta_Cp_J_mol_K": -21.589000000000002,
+              "delta_H_vap_J_mol": 434739.50000000006,
+              "delta_S_vap_J_mol_K": 121.76166784953622,
+              "p_pure_Pa": 10.920094283523273,
+              "L_vap_J_kg": 9082238.285248712
+            },
+            {
+              "T_K": 2300.0,
+              "delta_Cp_J_mol_K": -21.009,
+              "delta_H_vap_J_mol": 432609.60000000003,
+              "delta_S_vap_J_mol_K": 120.81479425699065,
+              "p_pure_Pa": 30.61353018743127,
+              "L_vap_J_kg": 9037742.077005036
+            },
+            {
+              "T_K": 2400.0,
+              "delta_Cp_J_mol_K": -20.418000000000003,
+              "delta_H_vap_J_mol": 430538.25000000006,
+              "delta_S_vap_J_mol_K": 119.93314647887148,
+              "p_pure_Pa": 78.39788212038202,
+              "L_vap_J_kg": 8994469.04965843
+            },
+            {
+              "T_K": 2500.0,
+              "delta_Cp_J_mol_K": -19.821,
+              "delta_H_vap_J_mol": 428526.30000000005,
+              "delta_S_vap_J_mol_K": 119.11174545727069,
+              "p_pure_Pa": 185.45804516834252,
+              "L_vap_J_kg": 8952436.9607454
+            },
+            {
+              "T_K": 2600.0,
+              "delta_Cp_J_mol_K": -19.218000000000004,
+              "delta_H_vap_J_mol": 426574.35000000003,
+              "delta_S_vap_J_mol_K": 118.34609945107378,
+              "p_pure_Pa": 409.09939353078386,
+              "L_vap_J_kg": 8911658.344997598
+            },
+            {
+              "T_K": 2700.0,
+              "delta_Cp_J_mol_K": -18.611,
+              "delta_H_vap_J_mol": 424682.9,
+              "delta_S_vap_J_mol_K": 117.63218797167413,
+              "p_pure_Pa": 848.263629238327,
+              "L_vap_J_kg": 8872143.648024736
+            },
+            {
+              "T_K": 2800.0,
+              "delta_Cp_J_mol_K": -18.002000000000002,
+              "delta_H_vap_J_mol": 422852.25,
+              "delta_S_vap_J_mol_K": 116.96635657290828,
+              "p_pure_Pa": 1664.6574595605978,
+              "L_vap_J_kg": 8833899.137192639
+            },
+            {
+              "T_K": 2900.0,
+              "delta_Cp_J_mol_K": -17.391000000000002,
+              "delta_H_vap_J_mol": 421082.6,
+              "delta_S_vap_J_mol_K": 116.34530033433458,
+              "p_pure_Pa": 3110.052704277817,
+              "L_vap_J_kg": 8796928.990745189
+            },
+            {
+              "T_K": 3000.0,
+              "delta_Cp_J_mol_K": -16.781000000000002,
+              "delta_H_vap_J_mol": 419374.0,
+              "delta_S_vap_J_mol_K": 115.766,
+              "p_pure_Pa": 5559.936933495035,
+              "L_vap_J_kg": 8761234.253243363
+            },
+            {
+              "T_K": 3100.0,
+              "delta_Cp_J_mol_K": -16.172,
+              "delta_H_vap_J_mol": 417726.35,
+              "delta_S_vap_J_mol_K": 115.22568392023135,
+              "p_pure_Pa": 9553.2588183222,
+              "L_vap_J_kg": 8726812.835565211
+            },
+            {
+              "T_K": 3200.0,
+              "delta_Cp_J_mol_K": -15.566000000000003,
+              "delta_H_vap_J_mol": 416139.44999999995,
+              "delta_S_vap_J_mol_K": 114.72181292455025,
+              "p_pure_Pa": 15837.576911379641,
+              "L_vap_J_kg": 8693660.559466856
+            },
+            {
+              "T_K": 3300.0,
+              "delta_Cp_J_mol_K": -14.963999999999999,
+              "delta_H_vap_J_mol": 414612.94999999995,
+              "delta_S_vap_J_mol_K": 114.25203605318721,
+              "p_pure_Pa": 25418.527038634915,
+              "L_vap_J_kg": 8661770.113021497
+            },
+            {
+              "T_K": 3400.0,
+              "delta_Cp_J_mol_K": -14.367000000000004,
+              "delta_H_vap_J_mol": 413146.39999999997,
+              "delta_S_vap_J_mol_K": 113.81418308560352,
+              "p_pure_Pa": 39612.21464625431,
+              "L_vap_J_kg": 8631132.095180394
+            },
+            {
+              "T_K": 3500.0,
+              "delta_Cp_J_mol_K": -13.777000000000001,
+              "delta_H_vap_J_mol": 411739.19999999995,
+              "delta_S_vap_J_mol_K": 113.40622915366806,
+              "p_pure_Pa": 60098.932926241956,
+              "L_vap_J_kg": 8601733.9712119
+            },
+            {
+              "T_K": 3600.0,
+              "delta_Cp_J_mol_K": -13.195,
+              "delta_H_vap_J_mol": 410390.6,
+              "delta_S_vap_J_mol_K": 113.02627821788629,
+              "p_pure_Pa": 88976.51144746551,
+              "L_vap_J_kg": 8573560.072701443
+            },
+            {
+              "T_K": 3700.0,
+              "delta_Cp_J_mol_K": -12.624000000000002,
+              "delta_H_vap_J_mol": 409099.64999999997,
+              "delta_S_vap_J_mol_K": 112.67253544006324,
+              "p_pure_Pa": 128811.61734968497,
+              "L_vap_J_kg": 8546590.552990578
+            },
+            {
+              "T_K": 3800.0,
+              "delta_Cp_J_mol_K": -12.064,
+              "delta_H_vap_J_mol": 407865.24999999994,
+              "delta_S_vap_J_mol_K": 112.34330940935565,
+              "p_pure_Pa": 182687.42744851016,
+              "L_vap_J_kg": 8520802.431737939
+            },
+            {
+              "T_K": 3900.0,
+              "delta_Cp_J_mol_K": -11.516000000000005,
+              "delta_H_vap_J_mol": 406686.24999999994,
+              "delta_S_vap_J_mol_K": 112.03702761252522,
+              "p_pure_Pa": 254246.30190351798,
+              "L_vap_J_kg": 8496171.684041196
+            },
+            {
+              "T_K": 4000.0,
+              "delta_Cp_J_mol_K": -10.983000000000004,
+              "delta_H_vap_J_mol": 405561.29999999993,
+              "delta_S_vap_J_mol_K": 111.75218646120871,
+              "p_pure_Pa": 347726.2966901308,
+              "L_vap_J_kg": 8472670.10675413
+            },
+            {
+              "T_K": 4100.0,
+              "delta_Cp_J_mol_K": -10.465000000000003,
+              "delta_H_vap_J_mol": 404488.8999999999,
+              "delta_S_vap_J_mol_K": 111.48735656425616,
+              "p_pure_Pa": 467990.59177403536,
+              "L_vap_J_kg": 8450266.36304761
+            },
+            {
+              "T_K": 4200.0,
+              "delta_Cp_J_mol_K": -9.963999999999999,
+              "delta_H_vap_J_mol": 403467.4499999999,
+              "delta_S_vap_J_mol_K": 111.2411878799958,
+              "p_pure_Pa": 620549.2507712449,
+              "L_vap_J_kg": 8428927.026970562
+            },
+            {
+              "T_K": 4300.0,
+              "delta_Cp_J_mol_K": -9.480000000000004,
+              "delta_H_vap_J_mol": 402495.2499999999,
+              "delta_S_vap_J_mol_K": 111.0124020524462,
+              "p_pure_Pa": 811572.9194125566,
+              "L_vap_J_kg": 8408616.583449973
+            },
+            {
+              "T_K": 4400.0,
+              "delta_Cp_J_mol_K": -9.014000000000003,
+              "delta_H_vap_J_mol": 401570.5499999999,
+              "delta_S_vap_J_mol_K": 110.79979745348955,
+              "p_pure_Pa": 1047898.3945891624,
+              "L_vap_J_kg": 8389298.472851858
+            },
+            {
+              "T_K": 4500.0,
+              "delta_Cp_J_mol_K": -8.567,
+              "delta_H_vap_J_mol": 400691.4999999999,
+              "delta_S_vap_J_mol_K": 110.60223100194081,
+              "p_pure_Pa": 1337026.1369739876,
+              "L_vap_J_kg": 8370934.046420287
+            }
+          ]
+        },
+        "Al": {
+          "molar_mass_kg_mol": 0.0269815386,
+          "range_K": [
+            1900,
+            4500
+          ],
+          "interpolation_policy": "JANAF_Cp_anchor_3000K; above_3000K_NASA_liquid_Cp; separate_Cp_sides_at_interface",
+          "Cp_integrated_nodes": [
+            {
+              "T_K": 1900,
+              "delta_Cp_J_mol_K": -10.951,
+              "delta_H_vap_J_mol": 303760.795406,
+              "delta_S_vap_J_mol_K": 109.558853731586,
+              "p_pure_Pa": 235.4248983224872,
+              "L_vap_J_kg": 11258097.616642218
+            },
+            {
+              "T_K": 2000,
+              "delta_Cp_J_mol_K": -10.953000000000003,
+              "delta_H_vap_J_mol": 302665.595406,
+              "delta_S_vap_J_mol_K": 108.99709000993465,
+              "p_pure_Pa": 614.6851578861458,
+              "L_vap_J_kg": 11217506.899550939
+            },
+            {
+              "T_K": 2100,
+              "delta_Cp_J_mol_K": -10.954,
+              "delta_H_vap_J_mol": 301570.24540599994,
+              "delta_S_vap_J_mol_K": 108.46266714507026,
+              "p_pure_Pa": 1460.141915038988,
+              "L_vap_J_kg": 11176910.623102862
+            },
+            {
+              "T_K": 2200,
+              "delta_Cp_J_mol_K": -10.955000000000002,
+              "delta_H_vap_J_mol": 300474.795406,
+              "delta_S_vap_J_mol_K": 107.95306381413396,
+              "p_pure_Pa": 3196.9812574242133,
+              "L_vap_J_kg": 11136310.640416926
+            },
+            {
+              "T_K": 2300,
+              "delta_Cp_J_mol_K": -10.956,
+              "delta_H_vap_J_mol": 299379.245406,
+              "delta_S_vap_J_mol_K": 107.46607269394705,
+              "p_pure_Pa": 6521.667242296524,
+              "L_vap_J_kg": 11095706.951493122
+            },
+            {
+              "T_K": 2400,
+              "delta_Cp_J_mol_K": -10.956,
+              "delta_H_vap_J_mol": 298283.64540599997,
+              "delta_S_vap_J_mol_K": 106.99978955837473,
+              "p_pure_Pa": 12506.581036746784,
+              "L_vap_J_kg": 11055101.409450386
+            },
+            {
+              "T_K": 2500,
+              "delta_Cp_J_mol_K": -10.957,
+              "delta_H_vap_J_mol": 297187.995406,
+              "delta_S_vap_J_mol_K": 106.55252351427929,
+              "p_pure_Pa": 22716.53527745597,
+              "L_vap_J_kg": 11014494.014288718
+            },
+            {
+              "T_K": 2600,
+              "delta_Cp_J_mol_K": -10.957,
+              "delta_H_vap_J_mol": 296092.295406,
+              "delta_S_vap_J_mol_K": 106.12278216025878,
+              "p_pure_Pa": 39330.19829919173,
+              "L_vap_J_kg": 10973884.766008118
+            },
+            {
+              "T_K": 2700,
+              "delta_Cp_J_mol_K": -10.957,
+              "delta_H_vap_J_mol": 294996.595406,
+              "delta_S_vap_J_mol_K": 105.70926138655074,
+              "p_pure_Pa": 65258.430450190586,
+              "L_vap_J_kg": 10933275.517727517
+            },
+            {
+              "T_K": 2800,
+              "delta_Cp_J_mol_K": -10.956,
+              "delta_H_vap_J_mol": 293900.95,
+              "delta_S_vap_J_mol_K": 105.3108008454113,
+              "p_pure_Pa": 104251.4292247239,
+              "L_vap_J_kg": 10892668.292830417
+            },
+            {
+              "T_K": 2900,
+              "delta_Cp_J_mol_K": -10.955000000000002,
+              "delta_H_vap_J_mol": 292805.4,
+              "delta_S_vap_J_mol_K": 104.92635778860429,
+              "p_pure_Pa": 160987.3597659485,
+              "L_vap_J_kg": 10852064.603906615
+            },
+            {
+              "T_K": 3000,
+              "delta_Cp_J_mol_K": -10.953000000000003,
+              "delta_H_vap_J_mol": 291710.0,
+              "delta_S_vap_J_mol_K": 104.555,
+              "p_pure_Pa": 241136.55010381158,
+              "L_vap_J_kg": 10811466.474339606
+            },
+            {
+              "T_K": 3100,
+              "delta_Cp_J_mol_K": -10.949819055621347,
+              "delta_H_vap_J_mol": 290614.9180944379,
+              "delta_S_vap_J_mol_K": 104.19592440420735,
+              "p_pure_Pa": 351397.2211398107,
+              "L_vap_J_kg": 10770880.134109102
+            },
+            {
+              "T_K": 3200,
+              "delta_Cp_J_mol_K": -10.94581905562135,
+              "delta_H_vap_J_mol": 289520.1361888757,
+              "delta_S_vap_J_mol_K": 103.84834506382012,
+              "p_pure_Pa": 499500.5868379903,
+              "L_vap_J_kg": 10730304.912592186
+            },
+            {
+              "T_K": 3300,
+              "delta_Cp_J_mol_K": -10.941819055621348,
+              "delta_H_vap_J_mol": 288425.75428331364,
+              "delta_S_vap_J_mol_K": 103.51158528370317,
+              "p_pure_Pa": 694185.1904600583,
+              "L_vap_J_kg": 10689744.516026733
+            },
+            {
+              "T_K": 3400,
+              "delta_Cp_J_mol_K": -10.934819055621347,
+              "delta_H_vap_J_mol": 287331.92237775144,
+              "delta_S_vap_J_mol_K": 103.18504352815765,
+              "p_pure_Pa": 945141.9670716417,
+              "L_vap_J_kg": 10649204.50376953
+            },
+            {
+              "T_K": 3500,
+              "delta_Cp_J_mol_K": -10.926819055621348,
+              "delta_H_vap_J_mol": 286238.84047218936,
+              "delta_S_vap_J_mol_K": 102.86818544755099,
+              "p_pure_Pa": 1262933.0642399895,
+              "L_vap_J_kg": 10608692.288296316
+            },
+            {
+              "T_K": 3600,
+              "delta_Cp_J_mol_K": -10.91681905562135,
+              "delta_H_vap_J_mol": 285146.6585666272,
+              "delta_S_vap_J_mol_K": 102.56050756535936,
+              "p_pure_Pa": 1658888.054386257,
+              "L_vap_J_kg": 10568213.428963875
+            },
+            {
+              "T_K": 3700,
+              "delta_Cp_J_mol_K": -10.903819055621348,
+              "delta_H_vap_J_mol": 284055.6266610651,
+              "delta_S_vap_J_mol_K": 102.26157520191802,
+              "p_pure_Pa": 2144982.263898758,
+              "L_vap_J_kg": 10527777.191366881
+            },
+            {
+              "T_K": 3800,
+              "delta_Cp_J_mol_K": -10.88781905562135,
+              "delta_H_vap_J_mol": 282966.04475550295,
+              "delta_S_vap_J_mol_K": 101.97100185893089,
+              "p_pure_Pa": 2733702.076308183,
+              "L_vap_J_kg": 10487394.694218919
+            },
+            {
+              "T_K": 3900,
+              "delta_Cp_J_mol_K": -10.868819055621348,
+              "delta_H_vap_J_mol": 281878.2128499408,
+              "delta_S_vap_J_mol_K": 101.68843116190735,
+              "p_pure_Pa": 3437901.869954789,
+              "L_vap_J_kg": 10447077.056233583
+            },
+            {
+              "T_K": 4000,
+              "delta_Cp_J_mol_K": -10.845819055621348,
+              "delta_H_vap_J_mol": 280792.48094437865,
+              "delta_S_vap_J_mol_K": 101.41354641427915,
+              "p_pure_Pa": 4270657.203049625,
+              "L_vap_J_kg": 10406837.249243401
+            },
+            {
+              "T_K": 4100,
+              "delta_Cp_J_mol_K": -10.81781905562135,
+              "delta_H_vap_J_mol": 279709.2990388165,
+              "delta_S_vap_J_mol_K": 101.14607908001224,
+              "p_pure_Pa": 5245118.659860666,
+              "L_vap_J_kg": 10366691.951318761
+            },
+            {
+              "T_K": 4200,
+              "delta_Cp_J_mol_K": -10.78581905562135,
+              "delta_H_vap_J_mol": 278629.1171332544,
+              "delta_S_vap_J_mol_K": 100.88578013967472,
+              "p_pure_Pa": 6374369.923673665,
+              "L_vap_J_kg": 10326657.840530058
+            },
+            {
+              "T_K": 4300,
+              "delta_Cp_J_mol_K": -10.747819055621349,
+              "delta_H_vap_J_mol": 277552.4352276923,
+              "delta_S_vap_J_mol_K": 100.63242977845294,
+              "p_pure_Pa": 7671292.790689713,
+              "L_vap_J_kg": 10286753.448066609
+            },
+            {
+              "T_K": 4400,
+              "delta_Cp_J_mol_K": -10.703819055621349,
+              "delta_H_vap_J_mol": 276479.8533221301,
+              "delta_S_vap_J_mol_K": 100.38584642791679,
+              "p_pure_Pa": 9148442.464757785,
+              "L_vap_J_kg": 10247001.011355598
+            },
+            {
+              "T_K": 4500,
+              "delta_Cp_J_mol_K": -10.661819055621347,
+              "delta_H_vap_J_mol": 275411.571416568,
+              "delta_S_vap_J_mol_K": 100.1457712075987,
+              "p_pure_Pa": 10817933.406766139,
+              "L_vap_J_kg": 10207407.94287276
+            }
+          ],
+          "interface_deltaCp_at_3000K_J_mol_K": {
+            "left": -10.953000000000003,
+            "right": -10.95181905562135
+          },
+          "interface_interpolation_note": "Use separate Cp branches at 3000 K; do not smear the jump by linearly joining the 3000 and 3100 K deltaCp nodes"
+        },
+        "V": {
+          "molar_mass_kg_mol": 0.0509415,
+          "range_K": [
+            1900,
+            4500
+          ],
+          "interpolation_policy": "JANAF_deltaCp_integrated_anchor_3000K",
+          "Cp_integrated_nodes": [
+            {
+              "T_K": 1900.0,
+              "delta_Cp_J_mol_K": -21.717000000000002,
+              "delta_H_vap_J_mol": 483261.3,
+              "delta_S_vap_J_mol_K": 134.7458069746368,
+              "p_pure_Pa": 0.05659026593055132,
+              "L_vap_J_kg": 9486593.44542269
+            },
+            {
+              "T_K": 2000.0,
+              "delta_Cp_J_mol_K": -21.744,
+              "delta_H_vap_J_mol": 481088.25,
+              "delta_S_vap_J_mol_K": 133.63118396044317,
+              "p_pure_Pa": 0.2603454858231548,
+              "L_vap_J_kg": 9443935.690939607
+            },
+            {
+              "T_K": 2100.0,
+              "delta_Cp_J_mol_K": -21.737000000000002,
+              "delta_H_vap_J_mol": 478914.2,
+              "delta_S_vap_J_mol_K": 132.57046000775932,
+              "p_pure_Pa": 1.0292695997612875,
+              "L_vap_J_kg": 9401258.30609621
+            },
+            {
+              "T_K": 2200.0,
+              "delta_Cp_J_mol_K": -21.694,
+              "delta_H_vap_J_mol": 476742.65,
+              "delta_S_vap_J_mol_K": 131.56024685378534,
+              "p_pure_Pa": 3.570915383257034,
+              "L_vap_J_kg": 9358629.997153599
+            },
+            {
+              "T_K": 2300.0,
+              "delta_Cp_J_mol_K": -21.616,
+              "delta_H_vap_J_mol": 474577.15,
+              "delta_S_vap_J_mol_K": 130.59763109200213,
+              "p_pure_Pa": 11.06144897247382,
+              "L_vap_J_kg": 9316120.451890895
+            },
+            {
+              "T_K": 2400.0,
+              "delta_Cp_J_mol_K": -21.502,
+              "delta_H_vap_J_mol": 472421.25,
+              "delta_S_vap_J_mol_K": 129.68007115771937,
+              "p_pure_Pa": 31.036985154105096,
+              "L_vap_J_kg": 9273799.358087217
+            },
+            {
+              "T_K": 2500.0,
+              "delta_Cp_J_mol_K": -21.351,
+              "delta_H_vap_J_mol": 470278.6,
+              "delta_S_vap_J_mol_K": 128.80537772340344,
+              "p_pure_Pa": 79.84168102096679,
+              "L_vap_J_kg": 9231738.366557717
+            },
+            {
+              "T_K": 2600.0,
+              "delta_Cp_J_mol_K": -21.164,
+              "delta_H_vap_J_mol": 468152.85,
+              "delta_S_vap_J_mol_K": 127.97161944287613,
+              "p_pure_Pa": 190.23858207897615,
+              "L_vap_J_kg": 9190009.128117546
+            },
+            {
+              "T_K": 2700.0,
+              "delta_Cp_J_mol_K": -20.943,
+              "delta_H_vap_J_mol": 466047.5,
+              "delta_S_vap_J_mol_K": 127.17702721685772,
+              "p_pure_Pa": 423.5080656339577,
+              "L_vap_J_kg": 9148680.349027807
+            },
+            {
+              "T_K": 2800.0,
+              "delta_Cp_J_mol_K": -20.687,
+              "delta_H_vap_J_mol": 463966.0,
+              "delta_S_vap_J_mol_K": 126.42000648847801,
+              "p_pure_Pa": 887.4661793079221,
+              "L_vap_J_kg": 9107819.754031586
+            },
+            {
+              "T_K": 2900.0,
+              "delta_Cp_J_mol_K": -20.398,
+              "delta_H_vap_J_mol": 461911.75,
+              "delta_S_vap_J_mol_K": 125.69911339562947,
+              "p_pure_Pa": 1761.7863007732499,
+              "L_vap_J_kg": 9067494.086353956
+            },
+            {
+              "T_K": 3000.0,
+              "delta_Cp_J_mol_K": -20.077,
+              "delta_H_vap_J_mol": 459888.0,
+              "delta_S_vap_J_mol_K": 125.013,
+              "p_pure_Pa": 3331.781574601192,
+              "L_vap_J_kg": 9027767.14466594
+            },
+            {
+              "T_K": 3100.0,
+              "delta_Cp_J_mol_K": -19.727,
+              "delta_H_vap_J_mol": 457897.8,
+              "delta_S_vap_J_mol_K": 124.36038558754142,
+              "p_pure_Pa": 6031.412467570108,
+              "L_vap_J_kg": 8988698.801566502
+            },
+            {
+              "T_K": 3200.0,
+              "delta_Cp_J_mol_K": -19.349,
+              "delta_H_vap_J_mol": 455944.0,
+              "delta_S_vap_J_mol_K": 123.74004776903944,
+              "p_pure_Pa": 10495.759483692815,
+              "L_vap_J_kg": 8950345.00358254
+            },
+            {
+              "T_K": 3300.0,
+              "delta_Cp_J_mol_K": -18.945,
+              "delta_H_vap_J_mol": 454029.3,
+              "delta_S_vap_J_mol_K": 123.15083094225263,
+              "p_pure_Pa": 17622.604344257667,
+              "L_vap_J_kg": 8912758.752686905
+            },
+            {
+              "T_K": 3400.0,
+              "delta_Cp_J_mol_K": -18.517,
+              "delta_H_vap_J_mol": 452156.2,
+              "delta_S_vap_J_mol_K": 122.59162330385583,
+              "p_pure_Pa": 28642.15545319328,
+              "L_vap_J_kg": 8875989.124780385
+            },
+            {
+              "T_K": 3500.0,
+              "delta_Cp_J_mol_K": -18.068,
+              "delta_H_vap_J_mol": 450326.95,
+              "delta_S_vap_J_mol_K": 122.06133734566674,
+              "p_pure_Pa": 45193.398558682624,
+              "L_vap_J_kg": 8840080.28817369
+            },
+            {
+              "T_K": 3600.0,
+              "delta_Cp_J_mol_K": -17.599,
+              "delta_H_vap_J_mol": 448543.60000000003,
+              "delta_S_vap_J_mol_K": 121.55892099522416,
+              "p_pure_Pa": 69405.10053882553,
+              "L_vap_J_kg": 8805072.485105464
+            },
+            {
+              "T_K": 3700.0,
+              "delta_Cp_J_mol_K": -17.114,
+              "delta_H_vap_J_mol": 446807.95,
+              "delta_S_vap_J_mol_K": 121.08334035916306,
+              "p_pure_Pa": 103979.18573363843,
+              "L_vap_J_kg": 8771001.050224276
+            },
+            {
+              "T_K": 3800.0,
+              "delta_Cp_J_mol_K": -16.613,
+              "delta_H_vap_J_mol": 445121.60000000003,
+              "delta_S_vap_J_mol_K": 120.63359068243693,
+              "p_pure_Pa": 152274.03071833815,
+              "L_vap_J_kg": 8737897.392106632
+            },
+            {
+              "T_K": 3900.0,
+              "delta_Cp_J_mol_K": -16.099,
+              "delta_H_vap_J_mol": 443486.00000000006,
+              "delta_S_vap_J_mol_K": 120.20870672639107,
+              "p_pure_Pa": 218385.24555180073,
+              "L_vap_J_kg": 8705789.974774988
+            },
+            {
+              "T_K": 4000.0,
+              "delta_Cp_J_mol_K": -15.573,
+              "delta_H_vap_J_mol": 441902.4000000001,
+              "delta_S_vap_J_mol_K": 119.80774582266227,
+              "p_pure_Pa": 307221.6093334258,
+              "L_vap_J_kg": 8674703.336179737
+            },
+            {
+              "T_K": 4100.0,
+              "delta_Cp_J_mol_K": -15.038,
+              "delta_H_vap_J_mol": 440371.8500000001,
+              "delta_S_vap_J_mol_K": 119.42978585735847,
+              "p_pure_Pa": 424574.1008639543,
+              "L_vap_J_kg": 8644658.088199211
+            },
+            {
+              "T_K": 4200.0,
+              "delta_Cp_J_mol_K": -14.494,
+              "delta_H_vap_J_mol": 438895.2500000001,
+              "delta_S_vap_J_mol_K": 119.07393508629319,
+              "p_pure_Pa": 577176.2639824826,
+              "L_vap_J_kg": 8615671.898157693
+            },
+            {
+              "T_K": 4300.0,
+              "delta_Cp_J_mol_K": -13.944000000000003,
+              "delta_H_vap_J_mol": 437473.3500000001,
+              "delta_S_vap_J_mol_K": 118.73932956665436,
+              "p_pure_Pa": 772754.5973589497,
+              "L_vap_J_kg": 8587759.48882542
+            },
+            {
+              "T_K": 4400.0,
+              "delta_Cp_J_mol_K": -13.387,
+              "delta_H_vap_J_mol": 436106.8000000001,
+              "delta_S_vap_J_mol_K": 118.4251417735294,
+              "p_pure_Pa": 1020067.9743714196,
+              "L_vap_J_kg": 8560933.619936597
+            },
+            {
+              "T_K": 4500.0,
+              "delta_Cp_J_mol_K": -12.825000000000003,
+              "delta_H_vap_J_mol": 434796.2000000001,
+              "delta_S_vap_J_mol_K": 118.1305888727282,
+              "p_pure_Pa": 1328935.67898741,
+              "L_vap_J_kg": 8535206.069707412
+            }
+          ]
+        }
+      },
+      "diagnostics": "../research_evaporation/nasa_janaf_al_extension.json",
+      "bulk_TC4_Cp_sufficient_for_Al_vapor_pressure": false,
+      "gas_Al_source": "JANAF_Al-005_to_6000_K"
+    },
+    "nominal_mass_fractions": {
+      "Ti": 0.9,
+      "Al": 0.06,
+      "V": 0.04
+    },
+    "nominal_mole_fractions": {
+      "Ti": 0.8620443997268924,
+      "Al": 0.1019548462214757,
+      "V": 0.03600075405163192
+    },
+    "actual_feedstock_composition": null,
+    "diagnostic_liquid_common_range_K": [
+      1900,
+      3000
+    ],
+    "interpolation": "piecewise_linear_deltaCp_integrated_H_and_S_anchor_1900K",
+    "outside_common_range_policy": "reject; no silent extrapolation or temperature clipping",
+    "tables": {
+      "Ti": {
+        "molar_mass_kg_mol": 0.047867,
+        "nominal_mass_fraction": 0.9,
+        "nominal_mole_fraction": 0.8620443997268924,
+        "table_pair": [
+          "Ti-004",
+          "Ti-006"
+        ],
+        "reference_formation_enthalpy_298_J_mol": {
+          "liquid": 13652.0,
+          "gas": 473629.0
+        },
+        "diagnostic_liquid_standard_state_range_K": [
+          1900,
+          4500.0
+        ],
+        "Cp_integrated_nodes": [
+          {
+            "T_K": 1900.0,
+            "delta_Cp_J_mol_K": -23.238000000000003,
+            "delta_H_vap_J_mol": 441469.0,
+            "delta_S_vap_J_mol_K": 125.05300000000001,
+            "p_pure_Pa": 0.24853027273171355,
+            "L_vap_J_kg": 9222825.746338814
+          },
+          {
+            "T_K": 2000.0,
+            "delta_Cp_J_mol_K": -22.708000000000002,
+            "delta_H_vap_J_mol": 439171.7,
+            "delta_S_vap_J_mol_K": 123.87452295053949,
+            "p_pure_Pa": 1.0014998801638295,
+            "L_vap_J_kg": 9174832.34796415
+          },
+          {
+            "T_K": 2100.0,
+            "delta_Cp_J_mol_K": -22.157000000000004,
+            "delta_H_vap_J_mol": 436928.45,
+            "delta_S_vap_J_mol_K": 122.77992829343289,
+            "p_pure_Pa": 3.5111727021743238,
+            "L_vap_J_kg": 9127968.119999165
+          },
+          {
+            "T_K": 2200.0,
+            "delta_Cp_J_mol_K": -21.589000000000002,
+            "delta_H_vap_J_mol": 434741.15,
+            "delta_S_vap_J_mol_K": 121.76229356051756,
+            "p_pure_Pa": 10.919931045353835,
+            "L_vap_J_kg": 9082272.755760754
+          },
+          {
+            "T_K": 2300.0,
+            "delta_Cp_J_mol_K": -21.009,
+            "delta_H_vap_J_mol": 432611.25,
+            "delta_S_vap_J_mol_K": 120.81541996797199,
+            "p_pure_Pa": 30.613192625884547,
+            "L_vap_J_kg": 9037776.547517078
+          },
+          {
+            "T_K": 2400.0,
+            "delta_Cp_J_mol_K": -20.418000000000003,
+            "delta_H_vap_J_mol": 430539.9,
+            "delta_S_vap_J_mol_K": 119.93377218985282,
+            "p_pure_Pa": 78.39729950784027,
+            "L_vap_J_kg": 8994503.520170473
+          },
+          {
+            "T_K": 2500.0,
+            "delta_Cp_J_mol_K": -19.821,
+            "delta_H_vap_J_mol": 428527.95,
+            "delta_S_vap_J_mol_K": 119.11237116825203,
+            "p_pure_Pa": 185.45728033704205,
+            "L_vap_J_kg": 8952471.431257444
+          },
+          {
+            "T_K": 2600.0,
+            "delta_Cp_J_mol_K": -19.218000000000004,
+            "delta_H_vap_J_mol": 426576.0,
+            "delta_S_vap_J_mol_K": 118.34672516205512,
+            "p_pure_Pa": 409.0989554045696,
+            "L_vap_J_kg": 8911692.815509642
+          },
+          {
+            "T_K": 2700.0,
+            "delta_Cp_J_mol_K": -18.611,
+            "delta_H_vap_J_mol": 424684.55,
+            "delta_S_vap_J_mol_K": 117.63281368265547,
+            "p_pure_Pa": 848.2651187572984,
+            "L_vap_J_kg": 8872178.11853678
+          },
+          {
+            "T_K": 2800.0,
+            "delta_Cp_J_mol_K": -18.002000000000002,
+            "delta_H_vap_J_mol": 422853.89999999997,
+            "delta_S_vap_J_mol_K": 116.96698228388962,
+            "p_pure_Pa": 1664.664752362088,
+            "L_vap_J_kg": 8833933.60770468
+          },
+          {
+            "T_K": 2900.0,
+            "delta_Cp_J_mol_K": -17.391000000000002,
+            "delta_H_vap_J_mol": 421084.24999999994,
+            "delta_S_vap_J_mol_K": 116.34592604531592,
+            "p_pure_Pa": 3110.0739301819335,
+            "L_vap_J_kg": 8796963.461257232
+          },
+          {
+            "T_K": 3000.0,
+            "delta_Cp_J_mol_K": -16.781000000000002,
+            "delta_H_vap_J_mol": 419375.64999999997,
+            "delta_S_vap_J_mol_K": 115.76662571098134,
+            "p_pure_Pa": 5559.98756216671,
+            "L_vap_J_kg": 8761268.723755404
+          },
+          {
+            "T_K": 3100.0,
+            "delta_Cp_J_mol_K": -16.172,
+            "delta_H_vap_J_mol": 417727.99999999994,
+            "delta_S_vap_J_mol_K": 115.22630963121269,
+            "p_pure_Pa": 9553.366195666982,
+            "L_vap_J_kg": 8726847.306077255
+          },
+          {
+            "T_K": 3200.0,
+            "delta_Cp_J_mol_K": -15.566000000000003,
+            "delta_H_vap_J_mol": 416141.0999999999,
+            "delta_S_vap_J_mol_K": 114.72243863553159,
+            "p_pure_Pa": 15837.786607041127,
+            "L_vap_J_kg": 8693695.029978897
+          },
+          {
+            "T_K": 3300.0,
+            "delta_Cp_J_mol_K": -14.963999999999999,
+            "delta_H_vap_J_mol": 414614.5999999999,
+            "delta_S_vap_J_mol_K": 114.25266176416855,
+            "p_pure_Pa": 25418.91135837772,
+            "L_vap_J_kg": 8661804.583533539
+          },
+          {
+            "T_K": 3400.0,
+            "delta_Cp_J_mol_K": -14.367000000000004,
+            "delta_H_vap_J_mol": 413148.04999999993,
+            "delta_S_vap_J_mol_K": 113.81480879658486,
+            "p_pure_Pa": 39612.88363355619,
+            "L_vap_J_kg": 8631166.565692438
+          },
+          {
+            "T_K": 3500.0,
+            "delta_Cp_J_mol_K": -13.777000000000001,
+            "delta_H_vap_J_mol": 411740.8499999999,
+            "delta_S_vap_J_mol_K": 113.4068548646494,
+            "p_pure_Pa": 60100.048126906106,
+            "L_vap_J_kg": 8601768.44172394
+          },
+          {
+            "T_K": 3600.0,
+            "delta_Cp_J_mol_K": -13.195,
+            "delta_H_vap_J_mol": 410392.24999999994,
+            "delta_S_vap_J_mol_K": 113.02690392886763,
+            "p_pure_Pa": 88978.30264309669,
+            "L_vap_J_kg": 8573594.543213487
+          },
+          {
+            "T_K": 3700.0,
+            "delta_Cp_J_mol_K": -12.624000000000002,
+            "delta_H_vap_J_mol": 409101.29999999993,
+            "delta_S_vap_J_mol_K": 112.67316115104458,
+            "p_pure_Pa": 128814.4023853923,
+            "L_vap_J_kg": 8546625.02350262
+          },
+          {
+            "T_K": 3800.0,
+            "delta_Cp_J_mol_K": -12.064,
+            "delta_H_vap_J_mol": 407866.8999999999,
+            "delta_S_vap_J_mol_K": 112.343935120337,
+            "p_pure_Pa": 182691.63519229132,
+            "L_vap_J_kg": 8520836.902249983
+          },
+          {
+            "T_K": 3900.0,
+            "delta_Cp_J_mol_K": -11.516000000000005,
+            "delta_H_vap_J_mol": 406687.8999999999,
+            "delta_S_vap_J_mol_K": 112.03765332350656,
+            "p_pure_Pa": 254252.49828566768,
+            "L_vap_J_kg": 8496206.15455324
+          },
+          {
+            "T_K": 4000.0,
+            "delta_Cp_J_mol_K": -10.983000000000004,
+            "delta_H_vap_J_mol": 405562.9499999999,
+            "delta_S_vap_J_mol_K": 111.75281217219005,
+            "p_pure_Pa": 347735.2136844047,
+            "L_vap_J_kg": 8472704.577266173
+          },
+          {
+            "T_K": 4100.0,
+            "delta_Cp_J_mol_K": -10.465000000000003,
+            "delta_H_vap_J_mol": 404490.5499999999,
+            "delta_S_vap_J_mol_K": 111.4879822752375,
+            "p_pure_Pa": 468003.1591019578,
+            "L_vap_J_kg": 8450300.833559653
+          },
+          {
+            "T_K": 4200.0,
+            "delta_Cp_J_mol_K": -9.963999999999999,
+            "delta_H_vap_J_mol": 403469.09999999986,
+            "delta_S_vap_J_mol_K": 111.24181359097715,
+            "p_pure_Pa": 620566.6300421681,
+            "L_vap_J_kg": 8428961.497482605
+          },
+          {
+            "T_K": 4300.0,
+            "delta_Cp_J_mol_K": -9.480000000000004,
+            "delta_H_vap_J_mol": 402496.89999999985,
+            "delta_S_vap_J_mol_K": 111.01302776342754,
+            "p_pure_Pa": 811596.5403534734,
+            "L_vap_J_kg": 8408651.053962016
+          },
+          {
+            "T_K": 4400.0,
+            "delta_Cp_J_mol_K": -9.014000000000003,
+            "delta_H_vap_J_mol": 401572.19999999984,
+            "delta_S_vap_J_mol_K": 110.80042316447089,
+            "p_pure_Pa": 1047929.9929747626,
+            "L_vap_J_kg": 8389332.943363901
+          },
+          {
+            "T_K": 4500.0,
+            "delta_Cp_J_mol_K": -8.567,
+            "delta_H_vap_J_mol": 400693.14999999985,
+            "delta_S_vap_J_mol_K": 110.60285671292215,
+            "p_pure_Pa": 1337067.7938351359,
+            "L_vap_J_kg": 8370968.51693233
+          }
+        ]
+      },
+      "Al": {
+        "molar_mass_kg_mol": 0.0269815386,
+        "nominal_mass_fraction": 0.06,
+        "nominal_mole_fraction": 0.1019548462214757,
+        "table_pair": [
+          "Al-003",
+          "Al-005"
+        ],
+        "reference_formation_enthalpy_298_J_mol": {
+          "liquid": 10562.0,
+          "gas": 329699.0
+        },
+        "diagnostic_liquid_standard_state_range_K": [
+          1900,
+          3000.0
+        ],
+        "Cp_integrated_nodes": [
+          {
+            "T_K": 1900.0,
+            "delta_Cp_J_mol_K": -10.951,
+            "delta_H_vap_J_mol": 303761.0,
+            "delta_S_vap_J_mol_K": 109.55799999999999,
+            "p_pure_Pa": 235.3976773946212,
+            "L_vap_J_kg": 11258105.199382514
+          },
+          {
+            "T_K": 2000.0,
+            "delta_Cp_J_mol_K": -10.953000000000003,
+            "delta_H_vap_J_mol": 302665.8,
+            "delta_S_vap_J_mol_K": 108.99623627834866,
+            "p_pure_Pa": 614.6144831083388,
+            "L_vap_J_kg": 11217514.482291235
+          },
+          {
+            "T_K": 2100.0,
+            "delta_Cp_J_mol_K": -10.954,
+            "delta_H_vap_J_mol": 301570.45,
+            "delta_S_vap_J_mol_K": 108.46181341348426,
+            "p_pure_Pa": 1459.9748873825476,
+            "L_vap_J_kg": 11176918.205843162
+          },
+          {
+            "T_K": 2200.0,
+            "delta_Cp_J_mol_K": -10.955000000000002,
+            "delta_H_vap_J_mol": 300475.0,
+            "delta_S_vap_J_mol_K": 107.95221008254798,
+            "p_pure_Pa": 3196.6172528882507,
+            "L_vap_J_kg": 11136318.223157221
+          },
+          {
+            "T_K": 2300.0,
+            "delta_Cp_J_mol_K": -10.956,
+            "delta_H_vap_J_mol": 299379.45,
+            "delta_S_vap_J_mol_K": 107.46521896236105,
+            "p_pure_Pa": 6520.927864069199,
+            "L_vap_J_kg": 11095714.53423342
+          },
+          {
+            "T_K": 2400.0,
+            "delta_Cp_J_mol_K": -10.956,
+            "delta_H_vap_J_mol": 298283.85000000003,
+            "delta_S_vap_J_mol_K": 106.99893582678872,
+            "p_pure_Pa": 12505.168707954836,
+            "L_vap_J_kg": 11055108.992190683
+          },
+          {
+            "T_K": 2500.0,
+            "delta_Cp_J_mol_K": -10.957,
+            "delta_H_vap_J_mol": 297188.2,
+            "delta_S_vap_J_mol_K": 106.5516697826933,
+            "p_pure_Pa": 22713.979286080656,
+            "L_vap_J_kg": 11014501.597029015
+          },
+          {
+            "T_K": 2600.0,
+            "delta_Cp_J_mol_K": -10.957,
+            "delta_H_vap_J_mol": 296092.5,
+            "delta_S_vap_J_mol_K": 106.12192842867279,
+            "p_pure_Pa": 39325.7878795007,
+            "L_vap_J_kg": 10973892.348748414
+          },
+          {
+            "T_K": 2700.0,
+            "delta_Cp_J_mol_K": -10.957,
+            "delta_H_vap_J_mol": 294996.8,
+            "delta_S_vap_J_mol_K": 105.70840765496473,
+            "p_pure_Pa": 65251.135356153536,
+            "L_vap_J_kg": 10933283.100467814
+          },
+          {
+            "T_K": 2800.0,
+            "delta_Cp_J_mol_K": -10.956,
+            "delta_H_vap_J_mol": 293901.14999999997,
+            "delta_S_vap_J_mol_K": 105.30994545139184,
+            "p_pure_Pa": 104239.80884718917,
+            "L_vap_J_kg": 10892675.705306144
+          },
+          {
+            "T_K": 2900.0,
+            "delta_Cp_J_mol_K": -10.955000000000002,
+            "delta_H_vap_J_mol": 292805.6,
+            "delta_S_vap_J_mol_K": 104.92550239458485,
+            "p_pure_Pa": 160969.4630074394,
+            "L_vap_J_kg": 10852072.01638234
+          },
+          {
+            "T_K": 3000.0,
+            "delta_Cp_J_mol_K": -10.953000000000003,
+            "delta_H_vap_J_mol": 291710.19999999995,
+            "delta_S_vap_J_mol_K": 104.55414460598057,
+            "p_pure_Pa": 241109.80992651102,
+            "L_vap_J_kg": 10811473.886815334
+          }
+        ]
+      },
+      "V": {
+        "molar_mass_kg_mol": 0.0509415,
+        "nominal_mass_fraction": 0.04,
+        "nominal_mole_fraction": 0.03600075405163192,
+        "table_pair": [
+          "V-003",
+          "V-005"
+        ],
+        "reference_formation_enthalpy_298_J_mol": {
+          "liquid": 17288.0,
+          "gas": 515469.00000000006
+        },
+        "diagnostic_liquid_standard_state_range_K": [
+          1900,
+          4500.0
+        ],
+        "Cp_integrated_nodes": [
+          {
+            "T_K": 1900.0,
+            "delta_Cp_J_mol_K": -21.717000000000002,
+            "delta_H_vap_J_mol": 483264.0,
+            "delta_S_vap_J_mol_K": 134.748,
+            "p_pure_Pa": 0.05659552040968066,
+            "L_vap_J_kg": 9486646.447395543
+          },
+          {
+            "T_K": 2000.0,
+            "delta_Cp_J_mol_K": -21.744,
+            "delta_H_vap_J_mol": 481090.95,
+            "delta_S_vap_J_mol_K": 133.63337698580636,
+            "p_pure_Pa": 0.26037188427906455,
+            "L_vap_J_kg": 9443988.69291246
+          },
+          {
+            "T_K": 2100.0,
+            "delta_Cp_J_mol_K": -21.737000000000002,
+            "delta_H_vap_J_mol": 478916.9,
+            "delta_S_vap_J_mol_K": 132.57265303312252,
+            "p_pure_Pa": 1.0293819243585858,
+            "L_vap_J_kg": 9401311.30806906
+          },
+          {
+            "T_K": 2200.0,
+            "delta_Cp_J_mol_K": -21.694,
+            "delta_H_vap_J_mol": 476745.35000000003,
+            "delta_S_vap_J_mol_K": 131.56243987914854,
+            "p_pure_Pa": 3.571330181109232,
+            "L_vap_J_kg": 9358682.99912645
+          },
+          {
+            "T_K": 2300.0,
+            "delta_Cp_J_mol_K": -21.616,
+            "delta_H_vap_J_mol": 474579.85000000003,
+            "delta_S_vap_J_mol_K": 130.59982411736533,
+            "p_pure_Pa": 11.06280486885951,
+            "L_vap_J_kg": 9316173.453863746
+          },
+          {
+            "T_K": 2400.0,
+            "delta_Cp_J_mol_K": -21.502,
+            "delta_H_vap_J_mol": 472423.95,
+            "delta_S_vap_J_mol_K": 129.68226418308257,
+            "p_pure_Pa": 31.040972232761806,
+            "L_vap_J_kg": 9273852.36006007
+          },
+          {
+            "T_K": 2500.0,
+            "delta_Cp_J_mol_K": -21.351,
+            "delta_H_vap_J_mol": 470281.3,
+            "delta_S_vap_J_mol_K": 128.80757074876664,
+            "p_pure_Pa": 79.85236983736135,
+            "L_vap_J_kg": 9231791.36853057
+          },
+          {
+            "T_K": 2600.0,
+            "delta_Cp_J_mol_K": -21.164,
+            "delta_H_vap_J_mol": 468155.55,
+            "delta_S_vap_J_mol_K": 127.97381246823933,
+            "p_pure_Pa": 190.2650008441745,
+            "L_vap_J_kg": 9190062.130090397
+          },
+          {
+            "T_K": 2700.0,
+            "delta_Cp_J_mol_K": -20.943,
+            "delta_H_vap_J_mol": 466050.2,
+            "delta_S_vap_J_mol_K": 127.17922024222092,
+            "p_pure_Pa": 423.568838306568,
+            "L_vap_J_kg": 9148733.351000657
+          },
+          {
+            "T_K": 2800.0,
+            "delta_Cp_J_mol_K": -20.687,
+            "delta_H_vap_J_mol": 463968.7,
+            "delta_S_vap_J_mol_K": 126.4221995138412,
+            "p_pure_Pa": 887.5973417789002,
+            "L_vap_J_kg": 9107872.756004436
+          },
+          {
+            "T_K": 2900.0,
+            "delta_Cp_J_mol_K": -20.398,
+            "delta_H_vap_J_mol": 461914.45,
+            "delta_S_vap_J_mol_K": 125.70130642099267,
+            "p_pure_Pa": 1762.053729600471,
+            "L_vap_J_kg": 9067547.088326806
+          },
+          {
+            "T_K": 3000.0,
+            "delta_Cp_J_mol_K": -20.077,
+            "delta_H_vap_J_mol": 459890.7,
+            "delta_S_vap_J_mol_K": 125.0151930253632,
+            "p_pure_Pa": 3332.299757589275,
+            "L_vap_J_kg": 9027820.146638792
+          },
+          {
+            "T_K": 3100.0,
+            "delta_Cp_J_mol_K": -19.727,
+            "delta_H_vap_J_mol": 457900.5,
+            "delta_S_vap_J_mol_K": 124.36257861290461,
+            "p_pure_Pa": 6032.371580524293,
+            "L_vap_J_kg": 8988751.803539354
+          },
+          {
+            "T_K": 3200.0,
+            "delta_Cp_J_mol_K": -19.349,
+            "delta_H_vap_J_mol": 455946.7,
+            "delta_S_vap_J_mol_K": 123.74224079440263,
+            "p_pure_Pa": 10497.462879267936,
+            "L_vap_J_kg": 8950398.005555391
+          },
+          {
+            "T_K": 3300.0,
+            "delta_Cp_J_mol_K": -18.945,
+            "delta_H_vap_J_mol": 454032.0,
+            "delta_S_vap_J_mol_K": 123.15302396761582,
+            "p_pure_Pa": 17625.51858275958,
+            "L_vap_J_kg": 8912811.754659757
+          },
+          {
+            "T_K": 3400.0,
+            "delta_Cp_J_mol_K": -18.517,
+            "delta_H_vap_J_mol": 452158.9,
+            "delta_S_vap_J_mol_K": 122.59381632921902,
+            "p_pure_Pa": 28646.974899138942,
+            "L_vap_J_kg": 8876042.126753237
+          },
+          {
+            "T_K": 3500.0,
+            "delta_Cp_J_mol_K": -18.068,
+            "delta_H_vap_J_mol": 450329.65,
+            "delta_S_vap_J_mol_K": 122.06353037102994,
+            "p_pure_Pa": 45201.126332091815,
+            "L_vap_J_kg": 8840133.29014654
+          },
+          {
+            "T_K": 3600.0,
+            "delta_Cp_J_mol_K": -17.599,
+            "delta_H_vap_J_mol": 448546.30000000005,
+            "delta_S_vap_J_mol_K": 121.56111402058735,
+            "p_pure_Pa": 69417.14725989725,
+            "L_vap_J_kg": 8805125.487078317
+          },
+          {
+            "T_K": 3700.0,
+            "delta_Cp_J_mol_K": -17.114,
+            "delta_H_vap_J_mol": 446810.65,
+            "delta_S_vap_J_mol_K": 121.08553338452626,
+            "p_pure_Pa": 103997.48705811067,
+            "L_vap_J_kg": 8771054.052197129
+          },
+          {
+            "T_K": 3800.0,
+            "delta_Cp_J_mol_K": -16.613,
+            "delta_H_vap_J_mol": 445124.30000000005,
+            "delta_S_vap_J_mol_K": 120.63578370780013,
+            "p_pure_Pa": 152301.1841547929,
+            "L_vap_J_kg": 8737950.394079484
+          },
+          {
+            "T_K": 3900.0,
+            "delta_Cp_J_mol_K": -16.099,
+            "delta_H_vap_J_mol": 443488.70000000007,
+            "delta_S_vap_J_mol_K": 120.21089975175427,
+            "p_pure_Pa": 218424.6665211521,
+            "L_vap_J_kg": 8705842.976747839
+          },
+          {
+            "T_K": 4000.0,
+            "delta_Cp_J_mol_K": -15.573,
+            "delta_H_vap_J_mol": 441905.1000000001,
+            "delta_S_vap_J_mol_K": 119.80993884802547,
+            "p_pure_Pa": 307277.7058959119,
+            "L_vap_J_kg": 8674756.33815259
+          },
+          {
+            "T_K": 4100.0,
+            "delta_Cp_J_mol_K": -15.038,
+            "delta_H_vap_J_mol": 440374.5500000001,
+            "delta_S_vap_J_mol_K": 119.43197888272167,
+            "p_pure_Pa": 424652.46603876486,
+            "L_vap_J_kg": 8644711.090172062
+          },
+          {
+            "T_K": 4200.0,
+            "delta_Cp_J_mol_K": -14.494,
+            "delta_H_vap_J_mol": 438897.9500000001,
+            "delta_S_vap_J_mol_K": 119.07612811165639,
+            "p_pure_Pa": 577283.8841324705,
+            "L_vap_J_kg": 8615724.900130544
+          },
+          {
+            "T_K": 4300.0,
+            "delta_Cp_J_mol_K": -13.944000000000003,
+            "delta_H_vap_J_mol": 437476.0500000001,
+            "delta_S_vap_J_mol_K": 118.74152259201756,
+            "p_pure_Pa": 772900.0747427793,
+            "L_vap_J_kg": 8587812.49079827
+          },
+          {
+            "T_K": 4400.0,
+            "delta_Cp_J_mol_K": -13.387,
+            "delta_H_vap_J_mol": 436109.5000000001,
+            "delta_S_vap_J_mol_K": 118.4273347988926,
+            "p_pure_Pa": 1020261.7616598395,
+            "L_vap_J_kg": 8560986.621909447
+          },
+          {
+            "T_K": 4500.0,
+            "delta_Cp_J_mol_K": -12.825000000000003,
+            "delta_H_vap_J_mol": 434798.90000000014,
+            "delta_S_vap_J_mol_K": 118.1327818980914,
+            "p_pure_Pa": 1329190.3233536072,
+            "L_vap_J_kg": 8535259.071680263
+          }
+        ]
+      }
+    }
+  },
+  "physical_parameters_unresolved": {
+    "activity_coefficients_gamma": {
+      "Ti": null,
+      "Al": null,
+      "V": null
+    },
+    "evaporation_accommodation_alpha_e": {
+      "Ti": null,
+      "Al": null,
+      "V": null
+    },
+    "condensation_accommodation_alpha_c": {
+      "Ti": null,
+      "Al": null,
+      "V": null
+    },
+    "metal_vapor_partial_pressure_Pa": {
+      "Ti": null,
+      "Al": null,
+      "V": null
+    },
+    "gas_mass_transfer_velocity_m_s": {
+      "Ti": null,
+      "Al": null,
+      "V": null
+    },
+    "gas_boundary_layer_temperature_K": null
+  },
+  "diagnostic_override_only": {
+    "gamma": 1.0,
+    "alpha_e": 1.0,
+    "alpha_c": 1.0,
+    "metal_vapor_partial_pressure_Pa": 0.0,
+    "gas_transport": "omitted",
+    "surface_phase": "homogeneous_liquid_standard_state",
+    "interpretation": "ideal free-evaporation reference, not physical truth or unconditional upper bound"
+  },
+  "implementation_plan": {
+    "enabled_in_clean_solver": false,
+    "surface_geometry": "fixed_flat_top",
+    "mass_removal": false,
+    "composition_evolution": false,
+    "recoil_pressure": false,
+    "radiation_default": false,
+    "latent_heat_double_count": "forbidden",
+    "surface_liquid_area_factor": "not_resolved; cell liquid fraction is only an explicit approximation"
+  },
+  "provenance": {
+    "manifest": "../research_evaporation/source_manifest.json",
+    "reproduction_script": "../research_evaporation/build_candidates.py",
+    "diagnostics": "../research_evaporation/thermochemical_diagnostics.json",
+    "Al_high_temperature_diagnostics": "../research_evaporation/nasa_janaf_al_extension.json"
+  }
+}

@@ -1,0 +1,40 @@
+# Python / cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Simulation outputs & large binary dumps
+runs/
+results_*/
+*.vtk
+*.vtu
+*.pvd
+*.npz
+*.h5
+*.hdf5
+*.tgz
+*.tar.gz
+*.zip
+*.log
+*.err
+slurm-*.out
+
+# Backup & temporary files
+*.bak
+*.bak_*
+*.orig
+*.tmp
+*~
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.env

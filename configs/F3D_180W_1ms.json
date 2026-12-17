@@ -1,0 +1,17 @@
+{
+ "case_id": "F3D_180W_1ms",
+ "power_W": 180,
+ "speed_mm_s": 1000,
+ "eta": 0.3534,
+ "chi": 0.2255,
+ "r_surface_um": 40,
+ "a_x_um": 40,
+ "a_y_um": 40,
+ "ell_um": 15.39,
+ "depth_um": 150,
+ "line_energy_J_per_mm": 0.18,
+ "source": "Flow-3D LPBF tutorial LPBF3 (prepin): powlbm=180 W, rflbm=40 um, utlbm=1.0 m/s",
+ "note": "eta set to the Fresnel normal-incidence absorptivity A(0)=0.3534 for Ti-6Al-4V at 1064 nm, because Flow-3D runs constfresnel=0",
+ "sigma_N_per_m": 1.65,
+ "mu_Pa_s": 0.0045
+}

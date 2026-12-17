@@ -1,0 +1,1451 @@
+{
+  "report_version": 2,
+  "generator": {
+    "path": "clean_d3/tools/convert_tc4_lpbf_card.py",
+    "sha256": "861e9a5fe3aec777faf63e02480ed906b7ec52730c4e0effc09cb19cfeb8cff4"
+  },
+  "conversion_record": "clean_d3/TC4材料卡统一口径与转换记录.md",
+  "formal_body_material_card": {
+    "path": "clean_d3/data/tc4_lpbf_thermal_v1.json",
+    "sha256": "468c07ee48d68bb8a792b074532ae6d6acf15f84e920e4d14f7277e687ba97cd",
+    "bytes": 14429,
+    "statement": "the formal active body-material card for the thermal stage is clean_d3/data/tc4_lpbf_thermal_v1.json and only that file",
+    "legacy_card_status": "clean_d3/data/tc4_ansys_engineering_v1.json is a historical baseline, read-only, not overwritten, not deleted, not the active body card",
+    "flow_diagnostic_parameters_in_same_card": "the candidate diagnostic flow coefficients (mu_liquid(T), surface_tension(T), dgamma/dT, mushy C and mushy epsilon) are carried inside this same active card under flow_diagnostic_parameters; no second material card is created",
+    "solver_default_active": "clean_solver.py --material-card defaults to the formal tc4_lpbf_thermal_v1.json card; the legacy path remains available only through an explicit --material-card for historical reproduction"
+  },
+  "inputs": {
+    "source_card": {
+      "path": "C:\\Users\\Admin01\\Desktop\\tc4_lpbf_cfd.md",
+      "sha256": "0d1c8f2f4bd212b51296fc2e3dbc4d20aec6a7d5e71e040463fcd99f531a8b35",
+      "bytes": 61855,
+      "format": "JSON content inside a .md file",
+      "profile": "tc4_lpbf_mesoscale_cfd_complete",
+      "status": "unified_full_range_293K_to_4500K_unit_bugs_fixed",
+      "date": "2026-10-14",
+      "primary_temperature_unit": "K"
+    },
+    "legacy_baseline_card": {
+      "path": "C:\\Users\\Admin01\\Desktop\\全链条仿真\\熔池-》热源\\clean_d3\\data\\tc4_ansys_engineering_v1.json",
+      "sha256": "77c3a382934da10dc0a7dddaa52857df75b770dd3a5127f3bd3fcc21b1d60a73",
+      "bytes": 3004,
+      "access": "read-only"
+    }
+  },
+  "units_canonical": {
+    "temperature": "K (all T arrays and T_solidus/T_liquidus)",
+    "cp": "J/(kg K)",
+    "rho": "kg/m3",
+    "k": "W/(m K)",
+    "latent_heat": "J/kg"
+  },
+  "schema_check": {
+    "target_schema": "TabulatedMaterial.from_card (clean_d3/clean_solver.py)",
+    "required_keys": {
+      "temperature_unit": "K",
+      "minimum_use_temperature_K": "optional, present",
+      "tables": [
+        "cp",
+        "rho",
+        "k_xy",
+        "k_z"
+      ],
+      "table_keys": [
+        "unit",
+        "T",
+        "v"
+      ],
+      "parameters": [
+        "rho_solid",
+        "latent_heat",
+        "T_solidus",
+        "T_liquidus"
+      ]
+    },
+    "unit_strings_exact": {
+      "cp": "J/kg/K",
+      "rho": "kg/m^3",
+      "k_xy": "W/m/K",
+      "k_z": "W/m/K"
+    },
+    "active_branches": {
+      "k_xy": "v_linear_liquid_extension",
+      "k_z": "v_linear_liquid_extension",
+      "rho": "v_clamped_liquid"
+    },
+    "archived_branches": {
+      "k_xy": "v_clamped",
+      "k_z": "v_clamped",
+      "rho": "v_literature_thermal_expansion"
+    },
+    "conductivity_reduction": "(2*k_xy+k_z)/3 performed inside from_card",
+    "flow_diagnostic_section": {
+      "key": "flow_diagnostic_parameters",
+      "consumed_by": "clean_d3/clean_solver.py ShortThermalFlowSolver defaults; TabulatedMaterial.from_card carries it in material.metadata and reads none of it as a thermal property",
+      "status": "candidate_diagnostic_not_experimentally_calibrated"
+    }
+  },
+  "tables": {
+    "cp": {
+      "unit": "J/kg/K",
+      "nodes": 27,
+      "temperature_range_K": [
+        293.15,
+        4500.0
+      ],
+      "value_range": [
+        542.67348,
+        830.0
+      ],
+      "temperature_strictly_increasing": true,
+      "min_temperature_step_K": 50.0,
+      "max_temperature_step_K": 500.0,
+      "all_temperature_finite": true,
+      "all_values_finite": true,
+      "all_values_positive": true,
+      "T_nodes_first_last": [
+        293.15,
+        4500.0
+      ],
+      "solidus_1878.15_K": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1878.15,
+        "bracketed_by_K": [
+          1873.15,
+          1923.15
+        ]
+      },
+      "liquidus_1928.15_K": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1928.15,
+        "bracketed_by_K": [
+          1923.15,
+          1973.15
+        ]
+      }
+    },
+    "rho": {
+      "unit": "kg/m^3",
+      "nodes": 8,
+      "temperature_range_K": [
+        293.15,
+        4500.0
+      ],
+      "value_range": [
+        3730.0,
+        4405.0
+      ],
+      "temperature_strictly_increasing": true,
+      "min_temperature_step_K": 50.0,
+      "max_temperature_step_K": 1207.0,
+      "all_temperature_finite": true,
+      "all_values_finite": true,
+      "all_values_positive": true,
+      "T_nodes_first_last": [
+        293.15,
+        4500.0
+      ],
+      "solidus_1878.15_K": {
+        "inside": true,
+        "exact_node": true,
+        "value": 1878.15
+      },
+      "liquidus_1928.15_K": {
+        "inside": true,
+        "exact_node": true,
+        "value": 1928.15
+      }
+    },
+    "k_xy": {
+      "unit": "W/m/K",
+      "nodes": 27,
+      "temperature_range_K": [
+        293.15,
+        4500.0
+      ],
+      "value_range": [
+        7.52,
+        75.69
+      ],
+      "temperature_strictly_increasing": true,
+      "min_temperature_step_K": 50.0,
+      "max_temperature_step_K": 500.0,
+      "all_temperature_finite": true,
+      "all_values_finite": true,
+      "all_values_positive": true,
+      "T_nodes_first_last": [
+        293.15,
+        4500.0
+      ],
+      "solidus_1878.15_K": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1878.15,
+        "bracketed_by_K": [
+          1873.15,
+          1923.15
+        ]
+      },
+      "liquidus_1928.15_K": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1928.15,
+        "bracketed_by_K": [
+          1923.15,
+          1973.15
+        ]
+      },
+      "equals_k_z_above_1923.15_K": true,
+      "liquid_extension_segment_slopes_W_m_K_per_K": [
+        0.01831316597435435,
+        0.018299999999999997,
+        0.018299999999999997,
+        0.01830000000000001,
+        0.018299999999999983
+      ],
+      "liquid_extension_reference_slope_W_m_K_per_K": 0.018301600895974702,
+      "liquid_extension_max_relative_slope_deviation": 0.0006319162157115856,
+      "liquid_extension_nodes_are_collinear": true,
+      "clamped_branch_final_value_W_m_K": 34.02,
+      "liquid_extension_final_value_W_m_K": 75.69,
+      "recomputed_k_iso_matches_input_linear_branch": true,
+      "recomputed_k_iso_max_abs_deviation_W_m_K": 3.3333333334439885e-05
+    },
+    "k_z": {
+      "unit": "W/m/K",
+      "nodes": 27,
+      "temperature_range_K": [
+        293.15,
+        4500.0
+      ],
+      "value_range": [
+        7.01,
+        75.69
+      ],
+      "temperature_strictly_increasing": true,
+      "min_temperature_step_K": 50.0,
+      "max_temperature_step_K": 500.0,
+      "all_temperature_finite": true,
+      "all_values_finite": true,
+      "all_values_positive": true,
+      "T_nodes_first_last": [
+        293.15,
+        4500.0
+      ],
+      "solidus_1878.15_K": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1878.15,
+        "bracketed_by_K": [
+          1873.15,
+          1923.15
+        ]
+      },
+      "liquidus_1928.15_K": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1928.15,
+        "bracketed_by_K": [
+          1923.15,
+          1973.15
+        ]
+      }
+    }
+  },
+  "phase_parameters": {
+    "rho_solid": 4405.0,
+    "latent_heat": 286000.0,
+    "T_solidus": 1878.15,
+    "T_liquidus": 1928.15
+  },
+  "flow_diagnostic_parameters": {
+    "status": "candidate_diagnostic_not_experimentally_calibrated",
+    "new_physics_enabled": false,
+    "role": "candidate diagnostic coefficients for the short thermal/Stokes flow path (clean_solver.ShortThermalFlowSolver: --short-flow, --verify-short-flow, --validate-short-flow); the thermal body path never reads this section",
+    "claim_boundary": "copied from the unified TC4 LPBF input card as candidate/diagnostic values. Parameter availability is NOT physical validation: none of these values is experimentally calibrated for this mesoscale model, mu(T) temperature dependence and capillary/surface-tension pressure are NOT activated, no argon species diffusion or mass transfer has been added, and the flow model still omits momentum advection, free-surface tracking and recoil pressure",
+    "scalars": {
+      "viscosity_default_Pa_s": 0.00403,
+      "dgamma_dT_N_m_K": -0.00026,
+      "surface_tension_at_liquidus_N_m": 1.52,
+      "mushy_carman_kozeny_constant_kg_m3_s": 10000000.0,
+      "mushy_regularization_epsilon": 0.001
+    },
+    "units": {
+      "viscosity_default_Pa_s": "Pa*s",
+      "dgamma_dT_N_m_K": "N/(m K)",
+      "surface_tension_at_liquidus_N_m": "N/m",
+      "mushy_carman_kozeny_constant_kg_m3_s": "kg/(m^3 s)",
+      "mushy_regularization_epsilon": "dimensionless liquid-fraction regularisation"
+    },
+    "source_reference_scalars_cross_check": {
+      "mu_liquid_ref_at_liquidus_Pa_s": 0.004,
+      "surface_tension_ref_at_liquidus_N_m": 1.52,
+      "mu_relative_difference_table_node_vs_reference": 0.007499999999999911,
+      "surface_tension_relative_difference_table_node_vs_reference": 0.0,
+      "note": "the input card scalar references agree with their table liquidus nodes; the table node is used as the solver default so the value chain stays table -> card -> solver default"
+    },
+    "not_included": {
+      "argon_species_diffusion_or_mass_transfer": "NOT added; shielding-gas and species fields stay out of this card",
+      "temperature_dependent_viscosity_activation": false,
+      "capillary_pressure_or_surface_tension_gradient_flow": false,
+      "powder_effective_conductivity": "NOT copied; this card keeps the dense body-material conductivity",
+      "evaporation_thermodynamics": "stays in the independent evaporation module"
+    },
+    "tables": {
+      "mu_liquid": {
+        "unit": "Pa*s",
+        "nodes": 12,
+        "temperature_range_K": [
+          1878.15,
+          4500.0
+        ],
+        "value_range": [
+          0.00066,
+          0.00439
+        ],
+        "temperature_strictly_increasing": true,
+        "all_temperature_finite": true,
+        "all_values_finite": true,
+        "all_values_positive": true,
+        "liquidus_1928.15_K": {
+          "inside": true,
+          "exact_node": true,
+          "value": 1928.15
+        }
+      },
+      "surface_tension": {
+        "unit": "N/m",
+        "nodes": 9,
+        "temperature_range_K": [
+          1878.15,
+          4500.0
+        ],
+        "value_range": [
+          0.8513,
+          1.533
+        ],
+        "temperature_strictly_increasing": true,
+        "all_temperature_finite": true,
+        "all_values_finite": true,
+        "all_values_positive": true,
+        "liquidus_1928.15_K": {
+          "inside": true,
+          "exact_node": true,
+          "value": 1928.15
+        }
+      }
+    },
+    "interpolation_policy_from_input": "piecewise_linear_in_T; clamp_outside_293.15_to_4500K",
+    "solver_consumption": "clean_solver.ShortThermalFlowSolver consumes the scalars only (viscosity_default_Pa_s, dgamma_dT_N_m_K, mushy_carman_kozeny_constant_kg_m3_s, mushy_regularization_epsilon); the mu_liquid and surface_tension tables are carried verbatim for provenance and are not interpolated or activated by the current diagnostic",
+    "thermal_body_path": "TabulatedMaterial.from_card reads only tables.cp/rho/k_xy/k_z plus parameters.*; the flow_diagnostic_parameters section is carried in material.metadata and never becomes a thermal property"
+  },
+  "high_temperature_k_extension": {
+    "status": "candidate_engineering_extrapolation_not_experimentally_validated",
+    "branch_used": "v_linear_liquid_extension",
+    "clamped_branch_available": "v_clamped",
+    "clamped_value_W_m_K": 34.02,
+    "extension_start_K": 2223.15,
+    "extension_end_K": 4500.0,
+    "slope_W_m_K_per_K": 0.018301600895974702,
+    "claim_boundary": "the 2223.15-4500 K liquid conductivity is a linear fit to literature trend; it is NOT verified against experiment and must be reported as unvalidated in any downstream claim"
+  },
+  "alpha_beta_transition": {
+    "T_K": 1268.15,
+    "latent_heat_J_kg": 48000.0,
+    "included_in_parameters_latent_heat": false,
+    "note": "recorded as metadata only; not superimposed on the fusion latent heat and not treated as an extra capacity spike"
+  },
+  "evaporation_isolation": {
+    "evaporation_fields_in_body_card": [],
+    "latent_heat_vaporization_J_kg": 8845000.0,
+    "note": "evaporation remains an independent module; the body card carries no evaporation, activity-coefficient or saturation-pressure fields"
+  },
+  "legacy_card_diff": {
+    "legacy_card": "C:\\Users\\Admin01\\Desktop\\全链条仿真\\熔池-》热源\\clean_d3\\data\\tc4_ansys_engineering_v1.json",
+    "legacy_card_role": "historical baseline only; read-only; never overwritten",
+    "temperature_unit": {
+      "legacy": "degC",
+      "new": "K"
+    },
+    "cp": {
+      "legacy_T_K_after_unit_conversion": [
+        19.99999999999997,
+        99.99999999999997,
+        199.99999999999997,
+        300.0,
+        400.0,
+        500.0,
+        600.0,
+        700.0,
+        800.0,
+        900.0,
+        1000.0,
+        1100.0,
+        1200.0,
+        1300.0,
+        1400.0,
+        1500.0,
+        1600.0,
+        1650.0,
+        1700.0,
+        1800.0,
+        1900.0,
+        1950.0
+      ],
+      "new_T_K": [
+        293.15,
+        373.15,
+        473.15,
+        573.15,
+        673.15,
+        773.15,
+        873.15,
+        973.15,
+        1073.15,
+        1173.15,
+        1273.15,
+        1373.15,
+        1473.15,
+        1573.15,
+        1673.15,
+        1773.15,
+        1873.15,
+        1923.15,
+        1973.15,
+        2073.15,
+        2173.15,
+        2223.15,
+        2500.0,
+        3000.0,
+        3500.0,
+        4000.0,
+        4500.0
+      ],
+      "legacy_defect": "legacy cp Celsius nodes were written 273.15 K too low (double conversion); after the solver's +273.15 offset the effective cp knots started at 20 K instead of 293.15 K",
+      "effective_cp_at_300K_J_kg_K": {
+        "legacy": 581.575,
+        "new": 543.4776289,
+        "note": "computed with from_card's usable-grid + np.interp rule; the legacy card reads its 300 K knot at a true temperature of 573.15 K"
+      },
+      "node_count": {
+        "legacy": 22,
+        "new": 27
+      },
+      "high_temperature_extension_K": {
+        "legacy_max": 1950.0,
+        "new_max": 4500.0
+      }
+    },
+    "k_xy": {
+      "legacy_T_K_after_unit_conversion": [
+        293.15,
+        373.15,
+        473.15,
+        573.15,
+        673.15,
+        773.15,
+        873.15,
+        973.15,
+        1073.15,
+        1173.15,
+        1273.15,
+        1373.15,
+        1473.15,
+        1573.15,
+        1673.15,
+        1773.15,
+        1873.15,
+        1923.15,
+        1973.15,
+        2073.15,
+        2173.15,
+        2223.15
+      ],
+      "new_T_K": [
+        293.15,
+        373.15,
+        473.15,
+        573.15,
+        673.15,
+        773.15,
+        873.15,
+        973.15,
+        1073.15,
+        1173.15,
+        1273.15,
+        1373.15,
+        1473.15,
+        1573.15,
+        1673.15,
+        1773.15,
+        1873.15,
+        1923.15,
+        1973.15,
+        2073.15,
+        2173.15,
+        2223.15,
+        2500.0,
+        3000.0,
+        3500.0,
+        4000.0,
+        4500.0
+      ],
+      "temperature_nodes_identical": false,
+      "legacy_max_K": 2223.15,
+      "new_max_K": 4500.0,
+      "legacy_last_value_W_m_K": 34.02,
+      "new_last_value_W_m_K": 75.69,
+      "effective_k_at_3000K_W_m_K": {
+        "legacy_clamped": 34.02,
+        "new_linear_extension": 48.24
+      },
+      "change": "legacy clamped k at 34.02 W/m/K above 2223.15 K; the new card extends linearly to 75.69 W/m/K at 4500 K (candidate, unvalidated)"
+    },
+    "k_z": {
+      "legacy_max_K": 2223.15,
+      "new_max_K": 4500.0,
+      "legacy_last_value_W_m_K": 34.02,
+      "new_last_value_W_m_K": 75.69
+    },
+    "rho": {
+      "legacy_T_K_after_unit_conversion": [
+        293.15,
+        1500.15,
+        2050.15,
+        2150.15,
+        2400.15,
+        2773.15
+      ],
+      "new_T_K": [
+        293.15,
+        1500.15,
+        1878.15,
+        1928.15,
+        2400.15,
+        2773.15,
+        3500.0,
+        4500.0
+      ],
+      "legacy_defect": "legacy density drop was attached to 2050.15-2150.15 K (wrong 1777-1877 degC interval) instead of the actual solidus/liquidus 1878.15-1928.15 K",
+      "values_unchanged_except_extension": true
+    },
+    "parameters": {
+      "legacy": {
+        "rho_solid": 4405.0,
+        "rho_powder": 2202.5,
+        "T_solidus": 1878.15,
+        "T_liquidus": 1928.15,
+        "latent_heat": 286000.0
+      },
+      "new": {
+        "rho_solid": 4405.0,
+        "latent_heat": 286000.0,
+        "T_solidus": 1878.15,
+        "T_liquidus": 1928.15
+      },
+      "rho_solid_same": true,
+      "latent_heat_same": true,
+      "T_solidus_same": true,
+      "T_liquidus_same": true
+    },
+    "summary": [
+      "cp: legacy knot temperatures shifted 273.15 K low (double-conversion defect); new card fixes it.",
+      "k_xy/k_z: temperature knots unchanged, values now extended linearly to 4500 K instead of clamped.",
+      "rho: drop interval corrected from 2050.15-2150.15 K to 1878.15-1928.15 K; table extended to 4500 K.",
+      "parameters: rho_solid / latent_heat / T_solidus / T_liquidus unchanged (4405, 286000, 1878.15, 1928.15).",
+      "The legacy card remains on disk untouched as the historical baseline."
+    ]
+  },
+  "read_only_solver_load": {
+    "imported": true,
+    "loaded": true,
+    "solver_path": "C:\\Users\\Admin01\\Desktop\\全链条仿真\\熔池-》热源\\clean_d3\\clean_solver.py",
+    "solver_sha256": "e5ad03c30865b543def6ab3f1603fcff459f92a6ea03cf9f34f3350c64d9c015",
+    "density_mode": "reference",
+    "rho_ref_kg_m3": 4405.0,
+    "latent_heat_J_kg": 286000.0,
+    "T_solidus_K": 1878.15,
+    "T_liquidus_K": 1928.15,
+    "T_sub_K": 300.0,
+    "card_sha256_seen_by_solver": "468c07ee48d68bb8a792b074532ae6d6acf15f84e920e4d14f7277e687ba97cd",
+    "input_temperature_unit_seen_by_solver": "K",
+    "solver_temperature_unit": "K",
+    "phase_parameters_archived": {
+      "rho_solid": 4405.0,
+      "latent_heat": 286000.0,
+      "T_solidus": 1878.15,
+      "T_liquidus": 1928.15
+    },
+    "tables_as_loaded": {
+      "k": {
+        "nodes": 27,
+        "range_K": [
+          293.15,
+          4500.0
+        ]
+      },
+      "cp": {
+        "nodes": 27,
+        "range_K": [
+          293.15,
+          4500.0
+        ]
+      },
+      "rho": {
+        "nodes": 8,
+        "range_K": [
+          293.15,
+          4500.0
+        ]
+      }
+    },
+    "spot_checks": {
+      "cp_at_300K_J_kg_K": 543.4776289,
+      "cp_at_2000K_J_kg_K": 830.0,
+      "k_at_1700K_W_m_K": 20.65732333333333,
+      "k_at_2250K_W_m_K": 34.511708506411416,
+      "k_at_4500K_W_m_K": 75.69,
+      "rho_at_300K_kg_m3": 4404.0806130903065,
+      "capacity_volume_at_300K_J_m3_K": 2394018.9553045,
+      "liquid_fraction_at_1900K": 0.4060000939999973,
+      "energy_at_2000K_J_m3": 6381995811.377137
+    },
+    "checks": {
+      "rho_ref_is_4405": true,
+      "latent_heat_is_286000": true,
+      "solidus_is_1878.15": true,
+      "liquidus_is_1928.15": true,
+      "density_mode_reference": true,
+      "flow_section_ignored_by_thermal_loader": true,
+      "flow_section_carried_in_material_metadata": true,
+      "card_hash_seen_by_solver_matches_file": true,
+      "card_knots_preserved_no_minimum_truncation": true,
+      "reference_density_uses_rho_ref": true,
+      "flow_scalars_carried_match_card": true
+    },
+    "flow_diagnostic_scalars_carried_in_metadata": {
+      "viscosity_default_Pa_s": 0.00403,
+      "dgamma_dT_N_m_K": -0.00026,
+      "surface_tension_at_liquidus_N_m": 1.52,
+      "mushy_carman_kozeny_constant_kg_m3_s": 10000000.0,
+      "mushy_regularization_epsilon": 0.001
+    }
+  },
+  "checks": [
+    {
+      "id": "schema.temperature_unit_K",
+      "passed": true,
+      "detail": {
+        "temperature_unit": "K"
+      }
+    },
+    {
+      "id": "schema.tables_present",
+      "passed": true,
+      "detail": [
+        "cp",
+        "k_xy",
+        "k_z",
+        "rho"
+      ]
+    },
+    {
+      "id": "schema.table_units_exact",
+      "passed": true,
+      "detail": {
+        "cp": "J/kg/K",
+        "rho": "kg/m^3",
+        "k_xy": "W/m/K",
+        "k_z": "W/m/K"
+      }
+    },
+    {
+      "id": "schema.table_keys",
+      "passed": true,
+      "detail": {
+        "cp": [
+          "T",
+          "unit",
+          "v"
+        ],
+        "rho": [
+          "T",
+          "unit",
+          "v"
+        ],
+        "k_xy": [
+          "T",
+          "unit",
+          "v"
+        ],
+        "k_z": [
+          "T",
+          "unit",
+          "v"
+        ]
+      }
+    },
+    {
+      "id": "schema.minimum_use_temperature_K",
+      "passed": true,
+      "detail": 293.15
+    },
+    {
+      "id": "schema.required_parameters_present",
+      "passed": true,
+      "detail": [
+        "T_liquidus",
+        "T_solidus",
+        "latent_heat",
+        "rho_solid"
+      ]
+    },
+    {
+      "id": "parameters.rho_solid",
+      "passed": true,
+      "detail": {
+        "value": 4405.0,
+        "expected": 4405.0
+      }
+    },
+    {
+      "id": "parameters.latent_heat",
+      "passed": true,
+      "detail": {
+        "value": 286000.0,
+        "expected": 286000.0
+      }
+    },
+    {
+      "id": "parameters.T_solidus",
+      "passed": true,
+      "detail": {
+        "value": 1878.15,
+        "expected": 1878.15
+      }
+    },
+    {
+      "id": "parameters.T_liquidus",
+      "passed": true,
+      "detail": {
+        "value": 1928.15,
+        "expected": 1928.15
+      }
+    },
+    {
+      "id": "parameters.liquidus_gt_solidus",
+      "passed": true,
+      "detail": [
+        1878.15,
+        1928.15
+      ]
+    },
+    {
+      "id": "parameters.rho_solid_from_input",
+      "passed": true,
+      "detail": {
+        "card": 4405.0,
+        "input": 4405.0
+      }
+    },
+    {
+      "id": "parameters.latent_heat_from_input",
+      "passed": true,
+      "detail": {
+        "card": 286000.0,
+        "input": 286000.0
+      }
+    },
+    {
+      "id": "parameters.solidus_from_input",
+      "passed": true,
+      "detail": {
+        "card": 1878.15,
+        "input": 1878.15
+      }
+    },
+    {
+      "id": "parameters.liquidus_from_input",
+      "passed": true,
+      "detail": {
+        "card": 1928.15,
+        "input": 1928.15
+      }
+    },
+    {
+      "id": "latent.alpha_beta_recorded_separately",
+      "passed": true,
+      "detail": {
+        "T_K": 1268.15,
+        "latent_heat_J_kg": 48000.0,
+        "included_in_parameters_latent_heat": false,
+        "note": "recorded as metadata only; not superimposed on the fusion latent heat and not treated as an extra capacity spike"
+      }
+    },
+    {
+      "id": "latent.alpha_beta_not_summed",
+      "passed": true,
+      "detail": {
+        "latent_heat": 286000.0,
+        "would_be_if_summed": 334000.0
+      }
+    },
+    {
+      "id": "isolation.no_evaporation_fields_in_card",
+      "passed": true,
+      "detail": {
+        "hits": [],
+        "structural_keys": [
+          "card_version",
+          "conductivity_reduction",
+          "cp.T",
+          "cp.unit",
+          "cp.v",
+          "extrapolation",
+          "flow_diagnostic_parameters",
+          "flow_diagnostic_parameters.scalars.dgamma_dT_N_m_K",
+          "flow_diagnostic_parameters.scalars.mushy_carman_kozeny_constant_kg_m3_s",
+          "flow_diagnostic_parameters.scalars.mushy_regularization_epsilon",
+          "flow_diagnostic_parameters.scalars.surface_tension_at_liquidus_N_m",
+          "flow_diagnostic_parameters.scalars.viscosity_default_Pa_s",
+          "flow_diagnostic_parameters.source_reference_scalars_cross_check.mu_liquid_ref_at_liquidus_Pa_s",
+          "flow_diagnostic_parameters.source_reference_scalars_cross_check.mu_relative_difference_table_node_vs_reference",
+          "flow_diagnostic_parameters.source_reference_scalars_cross_check.note",
+          "flow_diagnostic_parameters.source_reference_scalars_cross_check.surface_tension_ref_at_liquidus_N_m",
+          "flow_diagnostic_parameters.source_reference_scalars_cross_check.surface_tension_relative_difference_table_node_vs_reference",
+          "flow_diagnostic_parameters.tables.mu_liquid",
+          "flow_diagnostic_parameters.tables.surface_tension",
+          "flow_diagnostic_parameters.units.dgamma_dT_N_m_K",
+          "flow_diagnostic_parameters.units.mushy_carman_kozeny_constant_kg_m3_s",
+          "flow_diagnostic_parameters.units.mushy_regularization_epsilon",
+          "flow_diagnostic_parameters.units.surface_tension_at_liquidus_N_m",
+          "flow_diagnostic_parameters.units.viscosity_default_Pa_s",
+          "k_xy.T",
+          "k_xy.unit",
+          "k_xy.v",
+          "k_z.T",
+          "k_z.unit",
+          "k_z.v",
+          "material",
+          "minimum_use_temperature_K",
+          "parameter_status",
+          "parameters",
+          "parameters.T_liquidus",
+          "parameters.T_solidus",
+          "parameters.latent_heat",
+          "parameters.rho_solid",
+          "profile",
+          "provenance",
+          "rho.T",
+          "rho.unit",
+          "rho.v",
+          "source",
+          "status",
+          "tables",
+          "temperature_unit"
+        ]
+      }
+    },
+    {
+      "id": "isolation.no_shielding_gas_or_powder_tables_in_flow_section",
+      "passed": true,
+      "detail": {
+        "hits": [],
+        "flow_tables": [
+          "mu_liquid",
+          "surface_tension"
+        ]
+      }
+    },
+    {
+      "id": "isolation.evaporation_card_untouched_by_script",
+      "passed": true,
+      "detail": "script writes only clean_d3/data/tc4_lpbf_thermal_v1.json and the validation report"
+    },
+    {
+      "id": "table.cp.temperature_strictly_increasing",
+      "passed": true,
+      "detail": [
+        293.15,
+        4500.0
+      ]
+    },
+    {
+      "id": "table.cp.finite_and_positive",
+      "passed": true,
+      "detail": {
+        "value_range": [
+          542.67348,
+          830.0
+        ]
+      }
+    },
+    {
+      "id": "table.cp.has_at_least_two_nodes",
+      "passed": true,
+      "detail": 27
+    },
+    {
+      "id": "table.cp.solidus_in_range",
+      "passed": true,
+      "detail": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1878.15,
+        "bracketed_by_K": [
+          1873.15,
+          1923.15
+        ]
+      }
+    },
+    {
+      "id": "table.cp.liquidus_in_range",
+      "passed": true,
+      "detail": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1928.15,
+        "bracketed_by_K": [
+          1923.15,
+          1973.15
+        ]
+      }
+    },
+    {
+      "id": "table.rho.temperature_strictly_increasing",
+      "passed": true,
+      "detail": [
+        293.15,
+        4500.0
+      ]
+    },
+    {
+      "id": "table.rho.finite_and_positive",
+      "passed": true,
+      "detail": {
+        "value_range": [
+          3730.0,
+          4405.0
+        ]
+      }
+    },
+    {
+      "id": "table.rho.has_at_least_two_nodes",
+      "passed": true,
+      "detail": 8
+    },
+    {
+      "id": "table.rho.solidus_in_range",
+      "passed": true,
+      "detail": {
+        "inside": true,
+        "exact_node": true,
+        "value": 1878.15
+      }
+    },
+    {
+      "id": "table.rho.liquidus_in_range",
+      "passed": true,
+      "detail": {
+        "inside": true,
+        "exact_node": true,
+        "value": 1928.15
+      }
+    },
+    {
+      "id": "table.k_z.temperature_strictly_increasing",
+      "passed": true,
+      "detail": [
+        293.15,
+        4500.0
+      ]
+    },
+    {
+      "id": "table.k_z.finite_and_positive",
+      "passed": true,
+      "detail": {
+        "value_range": [
+          7.01,
+          75.69
+        ]
+      }
+    },
+    {
+      "id": "table.k_z.has_at_least_two_nodes",
+      "passed": true,
+      "detail": 27
+    },
+    {
+      "id": "table.k_z.solidus_in_range",
+      "passed": true,
+      "detail": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1878.15,
+        "bracketed_by_K": [
+          1873.15,
+          1923.15
+        ]
+      }
+    },
+    {
+      "id": "table.k_z.liquidus_in_range",
+      "passed": true,
+      "detail": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1928.15,
+        "bracketed_by_K": [
+          1923.15,
+          1973.15
+        ]
+      }
+    },
+    {
+      "id": "table.k_xy.temperature_strictly_increasing",
+      "passed": true,
+      "detail": [
+        293.15,
+        4500.0
+      ]
+    },
+    {
+      "id": "table.k_xy.finite_and_positive",
+      "passed": true,
+      "detail": [
+        7.52,
+        75.69
+      ]
+    },
+    {
+      "id": "table.k_xy.solidus_in_range",
+      "passed": true,
+      "detail": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1878.15,
+        "bracketed_by_K": [
+          1873.15,
+          1923.15
+        ]
+      }
+    },
+    {
+      "id": "table.k_xy.liquidus_in_range",
+      "passed": true,
+      "detail": {
+        "inside": true,
+        "exact_node": false,
+        "value": 1928.15,
+        "bracketed_by_K": [
+          1923.15,
+          1973.15
+        ]
+      }
+    },
+    {
+      "id": "table.rho.exact_solidus_node",
+      "passed": true,
+      "detail": [
+        293.15,
+        4500.0
+      ]
+    },
+    {
+      "id": "table.rho.exact_liquidus_node",
+      "passed": true,
+      "detail": [
+        293.15,
+        4500.0
+      ]
+    },
+    {
+      "id": "table.rho.phase_drop_interval_corrected",
+      "passed": true,
+      "detail": {
+        "rho_T_K": [
+          293.15,
+          1500.15,
+          1878.15,
+          1928.15,
+          2400.15,
+          2773.15,
+          3500.0,
+          4500.0
+        ],
+        "legacy_wrong_interval_K": [
+          2050.15,
+          2150.15
+        ],
+        "input_wrong_interval_degC_documented": [
+          1777.0,
+          1877.0
+        ]
+      }
+    },
+    {
+      "id": "copy.cp.T_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.cp.T"
+      }
+    },
+    {
+      "id": "copy.cp.v_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.cp.v"
+      }
+    },
+    {
+      "id": "copy.k_xy.T_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.k_xy.T"
+      }
+    },
+    {
+      "id": "copy.k_xy.v_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.k_xy.v"
+      }
+    },
+    {
+      "id": "copy.k_z.T_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.k_z.T"
+      }
+    },
+    {
+      "id": "copy.k_z.v_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.k_z.v"
+      }
+    },
+    {
+      "id": "copy.rho.T_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.rho.T"
+      }
+    },
+    {
+      "id": "copy.rho.v_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.rho.v"
+      }
+    },
+    {
+      "id": "physics.cp_liquid_plateau_830",
+      "passed": true,
+      "detail": {
+        "nodes": 10,
+        "values": [
+          830.0
+        ]
+      }
+    },
+    {
+      "id": "physics.cp_first_node_293.15",
+      "passed": true,
+      "detail": 293.15
+    },
+    {
+      "id": "physics.k_extension_nodes_collinear",
+      "passed": true,
+      "detail": {
+        "slopes": [
+          0.01831316597435435,
+          0.018299999999999997,
+          0.018299999999999997,
+          0.01830000000000001,
+          0.018299999999999983
+        ],
+        "reference_slope": 0.018301600895974702,
+        "max_relative_slope_deviation": 0.0006319162157115856
+      }
+    },
+    {
+      "id": "physics.k_xy_equals_k_z_above_1923.15",
+      "passed": true,
+      "detail": true
+    },
+    {
+      "id": "physics.recomputed_k_iso_matches_input_linear_branch",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation_W_m_K": 3.3333333334439885e-05
+      }
+    },
+    {
+      "id": "physics.k_extension_marked_unvalidated",
+      "passed": true,
+      "detail": "candidate_engineering_extrapolation_not_experimentally_validated"
+    },
+    {
+      "id": "physics.clamped_branch_recorded_not_dropped",
+      "passed": true,
+      "detail": [
+        34.02,
+        34.02,
+        34.02
+      ]
+    },
+    {
+      "id": "flow.mu_liquid.T_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.mu_liquid.T"
+      }
+    },
+    {
+      "id": "flow.mu_liquid.v_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.mu_liquid.v"
+      }
+    },
+    {
+      "id": "flow.surface_tension.T_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.surface_tension.T"
+      }
+    },
+    {
+      "id": "flow.surface_tension.v_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "max_abs_deviation": 0.0,
+        "input_field": "bulk_tables.surface_tension.v"
+      }
+    },
+    {
+      "id": "flow.mu_liquid_unit_preserved",
+      "passed": true,
+      "detail": {
+        "card": "Pa*s",
+        "input": "Pa*s"
+      }
+    },
+    {
+      "id": "flow.surface_tension_unit_preserved",
+      "passed": true,
+      "detail": {
+        "card": "N/m",
+        "input": "N/m"
+      }
+    },
+    {
+      "id": "flow.dgamma_dT_N_m_K_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "card": -0.00026,
+        "input": -0.00026
+      }
+    },
+    {
+      "id": "flow.mushy_carman_kozeny_constant_kg_m3_s_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "card": 10000000.0,
+        "input": 10000000.0
+      }
+    },
+    {
+      "id": "flow.mushy_regularization_epsilon_verbatim_from_input",
+      "passed": true,
+      "detail": {
+        "card": 0.001,
+        "input": 0.001
+      }
+    },
+    {
+      "id": "flow.viscosity_default_is_liquidus_table_node",
+      "passed": true,
+      "detail": {
+        "card": 0.00403,
+        "node_K": 1928.15
+      }
+    },
+    {
+      "id": "flow.surface_tension_default_is_liquidus_table_node",
+      "passed": true,
+      "detail": {
+        "card": 1.52,
+        "node_K": 1928.15
+      }
+    },
+    {
+      "id": "flow.viscosity_default_agrees_with_source_reference_within_1pct",
+      "passed": true,
+      "detail": 0.007499999999999911
+    },
+    {
+      "id": "flow.surface_tension_default_agrees_with_source_reference_within_1pct",
+      "passed": true,
+      "detail": 0.0
+    },
+    {
+      "id": "flow.marked_candidate_diagnostic_not_calibrated",
+      "passed": true,
+      "detail": {
+        "status": "candidate_diagnostic_not_experimentally_calibrated",
+        "new_physics_enabled": false
+      }
+    },
+    {
+      "id": "flow.no_new_physics_declared",
+      "passed": true,
+      "detail": {
+        "argon_species_diffusion_or_mass_transfer": "NOT added; shielding-gas and species fields stay out of this card",
+        "temperature_dependent_viscosity_activation": false,
+        "capillary_pressure_or_surface_tension_gradient_flow": false,
+        "powder_effective_conductivity": "NOT copied; this card keeps the dense body-material conductivity",
+        "evaporation_thermodynamics": "stays in the independent evaporation module"
+      }
+    },
+    {
+      "id": "flow.thermal_body_tables_unchanged_by_flow_section",
+      "passed": true,
+      "detail": [
+        "cp",
+        "k_xy",
+        "k_z",
+        "rho"
+      ]
+    },
+    {
+      "id": "legacy.old_card_unchanged_in_this_run",
+      "passed": true,
+      "detail": {
+        "path": "C:\\Users\\Admin01\\Desktop\\全链条仿真\\熔池-》热源\\clean_d3\\data\\tc4_ansys_engineering_v1.json",
+        "sha256": "77c3a382934da10dc0a7dddaa52857df75b770dd3a5127f3bd3fcc21b1d60a73"
+      }
+    },
+    {
+      "id": "legacy.old_card_matches_independently_recorded_hash",
+      "passed": true,
+      "detail": {
+        "witness_file": "C:\\Users\\Admin01\\Desktop\\全链条仿真\\熔池-》热源\\clean_d3\\results_P250_V2900_temperature_only\\tc4_surface_normal_sensible\\verify_tc4_surface_normal_sensible.py",
+        "recorded": "77c3a382934da10dc0a7dddaa52857df75b770dd3a5127f3bd3fcc21b1d60a73",
+        "actual": "77c3a382934da10dc0a7dddaa52857df75b770dd3a5127f3bd3fcc21b1d60a73"
+      }
+    },
+    {
+      "id": "legacy.old_card_still_present",
+      "passed": true,
+      "detail": "C:\\Users\\Admin01\\Desktop\\全链条仿真\\熔池-》热源\\clean_d3\\data\\tc4_ansys_engineering_v1.json"
+    },
+    {
+      "id": "legacy.new_card_is_a_separate_file",
+      "passed": true,
+      "detail": "C:\\Users\\Admin01\\Desktop\\全链条仿真\\熔池-》热源\\clean_d3\\data\\tc4_lpbf_thermal_v1.json"
+    },
+    {
+      "id": "legacy.old_card_declared_baseline_only",
+      "passed": true,
+      "detail": "historical baseline only; not overwritten, not deleted, not the active body card"
+    },
+    {
+      "id": "solver.import_clean_solver",
+      "passed": true,
+      "detail": "e5ad03c30865b543def6ab3f1603fcff459f92a6ea03cf9f34f3350c64d9c015"
+    },
+    {
+      "id": "solver.loads_card_read_only",
+      "passed": true,
+      "detail": {
+        "rho_ref": 4405.0,
+        "latent_heat": 286000.0
+      }
+    },
+    {
+      "id": "solver.rho_ref_is_4405",
+      "passed": true,
+      "detail": true
+    },
+    {
+      "id": "solver.latent_heat_is_286000",
+      "passed": true,
+      "detail": true
+    },
+    {
+      "id": "solver.solidus_is_1878.15",
+      "passed": true,
+      "detail": true
+    },
+    {
+      "id": "solver.liquidus_is_1928.15",
+      "passed": true,
+      "detail": true
+    },
+    {
+      "id": "solver.density_mode_reference",
+      "passed": true,
+      "detail": true
+    },
+    {
+      "id": "solver.flow_section_ignored_by_thermal_loader",
+      "passed": true,
+      "detail": true
+    },
+    {
+      "id": "solver.flow_section_carried_in_material_metadata",
+      "passed": true,
+      "detail": true
+    },
+    {
+      "id": "solver.card_hash_seen_by_solver_matches_file",
+      "passed": true,
+      "detail": true
+    },
+    {
+      "id": "solver.card_knots_preserved_no_minimum_truncation",
+      "passed": true,
+      "detail": true
+    },
+    {
+      "id": "solver.reference_density_uses_rho_ref",
+      "passed": true,
+      "detail": true
+    },
+    {
+      "id": "solver.flow_scalars_carried_match_card",
+      "passed": true,
+      "detail": true
+    }
+  ],
+  "summary": {
+    "total_checks": 91,
+    "passed": 91,
+    "failed": 0,
+    "all_passed": true,
+    "failed_ids": []
+  },
+  "recompute_recipe": [
+    "sha256 of the input card: Get-FileHash -Algorithm SHA256 'C:\\Users\\Admin01\\Desktop\\tc4_lpbf_cfd.md'",
+    "sha256 of the output card: Get-FileHash -Algorithm SHA256 'clean_d3\\data\\tc4_lpbf_thermal_v1.json'",
+    "re-run the conversion and checks: python clean_d3/tools/convert_tc4_lpbf_card.py",
+    "load check only: python -c \"import importlib.util,pathlib as p;s=importlib.util.spec_from_file_location('cs',r'clean_d3/clean_solver.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);mat=m.TabulatedMaterial.from_card(p.Path('clean_d3/data/tc4_lpbf_thermal_v1.json'),'reference',True);print(mat.description['rho_ref_kg_m3'],mat.latent_heat,mat.solidus,mat.liquidus,mat.interpolate('k',4500.0))\"",
+    "flow defaults only: python -c \"import importlib.util,pathlib as p;s=importlib.util.spec_from_file_location('cs',r'clean_d3/clean_solver.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);mat=m.TabulatedMaterial.from_card(p.Path('clean_d3/data/tc4_lpbf_thermal_v1.json'),'reference',True);print(m.card_flow_diagnostic_defaults(mat))\"",
+    "focused unit tests: python -m pytest clean_d3/test_tc4_flow_parameters.py -q"
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "profile": "tabulated_tc4",
+  "status": "engineering sample card; not certified measurements",
+  "temperature_unit": "degC",
+  "minimum_use_temperature_K": 293.15,
+  "extrapolation": "clamp at usable endpoints; no validated high-temperature extension",
+  "conductivity_reduction": "(2*k_xy+k_z)/3; explicit isotropic approximation",
+  "source": {
+    "description": "Sample data representative of Ti-6Al-4V",
+    "original_json": "TC4_ansys_engd_v1.json",
+    "original_json_sha256": "212dcb356836e0b0ef35e1dcfa356e7e0f4552a661e6d2a960cf18076c167f66",
+    "original_engd": "1789527856395-e15f71c483-SYS-4.engd",
+    "original_engd_sha256": "2d9ecb6dd2880cb6d5d9d41b6d9fef53a98d968c04155365c9408124f63af7eb",
+    "literature_json": "TC4_lit_props_v1.json",
+    "literature_json_sha256": "1a9f85379cd35a196e8a817e5d32d9bddfc1cf93a13cff21f993336036d16f75",
+    "audit": "geometry_review/paper_source/tc4_material_audit.md"
+  },
+  "parameters": {
+    "rho_solid": 4405.0,
+    "rho_powder": 2202.5,
+    "T_solidus": 1878.15,
+    "T_liquidus": 1928.15,
+    "latent_heat": 286000.0
+  },
+  "parameter_status": {
+    "rho_solid": "20 degC source value; constant thermal-storage reference density",
+    "rho_powder": "assumed packing fraction 0.5 times reference bulk density",
+    "T_solidus": "source melting-temperature scalar interpreted as solidus",
+    "T_liquidus": "local literature compilation; primary source verification pending",
+    "latent_heat": "local recommended value; primary source verification pending",
+    "other_parameters": "inherited solver constants, including rho_liquid, mu, beta, dgamma_dT, radiation and powder k; not verified by this card"
+  },
+  "tables": {
+    "cp": {
+      "unit": "J/kg/K",
+      "T": [-253.15, -173.15, -73.15, 26.85, 126.85, 226.85, 326.85, 426.85, 526.85, 626.85, 726.85, 826.85, 926.85, 1026.85, 1126.85, 1226.85, 1326.85, 1376.85, 1426.85, 1526.85, 1626.85, 1676.85],
+      "v": [542.67348, 552.065, 565.86, 581.575, 598.82, 617.205, 636.34, 655.835, 675.3, 694.345, 712.58, 729.615, 745.06, 758.525, 769.62, 777.955, 783.14, 830.0, 830.0, 830.0, 830.0, 830.0]
+    },
+    "k_xy": {
+      "unit": "W/m/K",
+      "T": [20, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1650, 1700, 1800, 1900, 1950],
+      "v": [8.11, 7.74, 7.52, 7.55, 7.81, 8.29, 8.96, 9.81, 10.82, 11.98, 13.26, 14.65, 16.13, 17.69, 19.29, 20.93, 22.6, 28.53, 29.45, 31.28, 33.11, 34.02]
+    },
+    "k_z": {
+      "unit": "W/m/K",
+      "T": [20, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1650, 1700, 1800, 1900, 1950],
+      "v": [7.01, 7.34, 8.02, 8.95, 10.07, 11.36, 12.75, 14.21, 15.68, 17.14, 18.52, 19.78, 20.88, 21.77, 22.42, 22.76, 22.76, 28.53, 29.45, 31.28, 33.11, 34.02]
+    },
+    "rho": {
+      "unit": "kg/m^3",
+      "T": [20, 1227, 1777, 1877, 2127, 2500],
+      "v": [4405, 4243, 4189, 3865, 3730, 3730],
+      "use": "archived only; not a variable-density CFD closure"
+    }
+  }
+}

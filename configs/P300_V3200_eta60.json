@@ -1,0 +1,30 @@
+{
+  "case_id": "P300_V3200_eta60",
+  "power_W": 300,
+  "speed_mm_s": 3200,
+  "eta": 0.6,
+  "chi": 0.2255,
+  "r_surface_um": 40,
+  "a_x_um": 40,
+  "a_y_um": 32,
+  "ell_um": 15.39,
+  "depth_um": 150,
+  "line_energy_J_per_mm": 0.0938,
+  "reference": {
+    "predicted_W_um": 92.2,
+    "predicted_D_um": 46.5,
+    "experimental_W_um": 92.82,
+    "experimental_D_um": 46.29,
+    "delta_W_um": -0.59,
+    "delta_D_um": 0.18
+  },
+  "domain_choice": {
+    "z_um": 400,
+    "half_y_um": 100,
+    "rule": "half_y >= 1.5 * W_pool/2  AND  Z >= 3 * D_pool",
+    "why": "the fixed-domain CartesianGrid floor behaves as an adiabatic wall: Z=100 gave Tmax 7942 K, Z=400 gives 5140 K; half_y=50 gave W=111 um, half_y=100 gives 92 um",
+    "clean_d3_match": "phase13.89 uses lz=400 um (fine 2.5 um over the top 60 um) and ly=200 um stored (half-domain, full 400)",
+    "warning": "a 100 um deep domain is only 2x the pool depth for this point"
+  },
+  "provenance": "user-provided calibration row, 2026-10-21"
+}

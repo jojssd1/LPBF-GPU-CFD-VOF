@@ -1,0 +1,27 @@
+{
+  "case_id": "P50_V500",
+  "power_W": 50,
+  "speed_mm_s": 500,
+  "eta": 0.43,
+  "chi": 0.65,
+  "r_surface_um": 35.0,
+  "a_x_um": 35.0,
+  "a_y_um": 35.0,
+  "ell_um": 14.746,
+  "depth_um": 150,
+  "domain_choice": {
+    "z_um": 400,
+    "half_y_um": 200,
+    "dy_um": 10,
+    "note": "matched to clean_d3 phase15.94 mesh (400 um deep, 10 um in y, half domain 200 um)"
+  },
+  "provenance": "clean_d3 phase15_94_p50_deep_holdout/frozen/P50_V500_HOLD.json (eta 0.43, chi 0.65, r_s 24 um)",
+  "measurement": {
+    "source": "P50_V500.tiff metallography",
+    "W_um_estimate": 78.4,
+    "D_um_estimate": 28.1
+  },
+  "sigma_N_per_m": 1.65,
+  "mu_Pa_s": 0.0045,
+  "T0_K": 300.0
+}

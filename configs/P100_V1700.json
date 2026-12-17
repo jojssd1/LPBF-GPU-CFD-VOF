@@ -1,0 +1,46 @@
+{
+  "case_id": "P100_V1700",
+  "power_W": 100,
+  "speed_mm_s": 1700,
+  "eta": 0.332,
+  "chi": 0.225466,
+  "r_surface_um": 40,
+  "a_x_um": 40,
+  "a_y_um": 63.7,
+  "ell_um": 12.3,
+  "depth_um": 150,
+  "calibration_residuals_um": {
+    "dW": 0.42,
+    "dD": -0.3,
+    "rms": 0.18
+  },
+  "source_definition": "mixed surface + Beer-Lambert (XTensorSource83, phase13_83); surface share deposited in the top cell layer; lateral profile exp(-2 r^2 / r0^2) with r0 the 1/e^2 radius",
+  "frozen_baselines": {
+    "chi": 0.225466,
+    "r_surface_um": 40,
+    "a_x_um": 40,
+    "depth_um": 150
+  },
+  "notes": [
+    "chi = 0.225466 (the calibration runner's frozen CHI_FIXED value)",
+    "a_x is not in the calibration row; the frozen convention is a_x = r_surface = 40 um",
+    "depth = 150 um is frozen in the calibration runner and truncates Beer-Lambert absorption"
+  ],
+  "provenance": "user-provided calibration row, 2026-10-21",
+  "domain_um": {
+    "x": 600,
+    "y": 100,
+    "z": 100,
+    "half_y": true
+  },
+  "domain_choice": {
+    "z_um": 100,
+    "measured": "Z = 400, 200, 100, 80, 60, 50, 40, 30 um all give W_env 75.00, D_env 15.00; Tmax drifts by -1.1 K at 40 um and -12.6 K at 30 um; Z = 25 collapses (W 65, D 10)",
+    "rule": "Z >= max(3 * D_pool, 4 * ell); for this shallow point 100 um is 6.7x the 15 um pool",
+    "cell_counts_half_y": {
+      "5um": "240x20x20 = 96000",
+      "2.5um": "480x40x40 = 768000"
+    },
+    "source_tail": "do NOT fold the Beer-Lambert tail into the domain: at Z=50 folding gives +17.6 K while truncating gives -0.1 K"
+  }
+}
