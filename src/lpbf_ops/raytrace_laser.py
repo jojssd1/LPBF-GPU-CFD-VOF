@@ -228,7 +228,8 @@ def trace_keyhole_rays(phi: np.ndarray, dx: float, dy: float, dz: float,
                        use_warp: bool = False,
                        warp_precision: str = "fp64",
                        liquid_fraction: np.ndarray | None = None,
-                       temp: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+                       temp: np.ndarray | None = None,
+                       plume_scale: float = 1.0) -> tuple[np.ndarray, dict]:
     """Trace multi-reflection laser rays into a 3-D VOF free surface ``phi``.
 
     Parameters
@@ -259,7 +260,7 @@ def trace_keyhole_rays(phi: np.ndarray, dx: float, dy: float, dz: float,
             return trace_keyhole_rays_warp_or_cpu(
                 phi, dx, dy, dz, bx, by, params, normals=normals,
                 precision=warp_precision, liquid_fraction=liquid_fraction,
-                temp=temp,
+                temp=temp, plume_scale=plume_scale,
             )
     p = np.asarray(phi, dtype=float)
     if p.ndim != 3:
@@ -283,7 +284,7 @@ def trace_keyhole_rays(phi: np.ndarray, dx: float, dy: float, dz: float,
     t_opt = read_temp_optics_config()
     use_temp_opt = bool(t_opt["enabled"] and temp is not None)
     temp_arr = np.asarray(temp, dtype=float) if temp is not None else None
-    plume_atten = float(t_opt["plume_atten"]) if temp_arr is not None else 0.0
+    plume_atten = float(t_opt["plume_atten"]) * max(0.0, float(plume_scale)) if temp_arr is not None else 0.0
     plume_t_min = float(t_opt["plume_t_min"])
 
     power_cell = np.zeros((nx, ny, nz), dtype=float)
@@ -373,12 +374,9 @@ def trace_keyhole_rays(phi: np.ndarray, dx: float, dy: float, dz: float,
                 p_plume_carry = 0.0
                 break
 
+            p_plume_hit = 0.0
             if p_plume_carry > 0.0:
-                power_cell[hit_ijk] += p_plume_carry
-                if bounce == 0:
-                    first_bounce_W += p_plume_carry
-                else:
-                    multi_bounce_W += p_plume_carry
+                p_plume_hit = p_plume_carry
                 p_plume_carry = 0.0
 
             # Outward unit normal (pointing from liquid to gas)
@@ -415,6 +413,7 @@ def trace_keyhole_rays(phi: np.ndarray, dx: float, dy: float, dz: float,
                 theta, n=n_eff, k=k_eff
             ))
             p_abs = p_rem * alpha_abs
+            p_dep = p_abs + p_plume_hit
 
             # Deposit absorbed energy (sub-surface Beer-Lambert along -n_out if ell > 0)
             ell = float(params.beer_lambert_ell_m)
@@ -437,17 +436,17 @@ def trace_keyhole_rays(phi: np.ndarray, dx: float, dy: float, dz: float,
                             w_sum += w_m
                             dep_cells.append((sx, sy, sz, w_m))
                 if w_sum > 1e-12:
-                    inv_w = p_abs / w_sum
+                    inv_w = p_dep / w_sum
                     for sx, sy, sz, w_m in dep_cells:
                         power_cell[sx, sy, sz] += w_m * inv_w
                 else:
-                    power_cell[hit_ijk] += p_abs
+                    power_cell[hit_ijk] += p_dep
             else:
-                power_cell[hit_ijk] += p_abs
+                power_cell[hit_ijk] += p_dep
             if bounce == 0:
-                first_bounce_W += p_abs
+                first_bounce_W += p_dep
             else:
-                multi_bounce_W += p_abs
+                multi_bounce_W += p_dep
 
             p_rem -= p_abs
             bounce += 1

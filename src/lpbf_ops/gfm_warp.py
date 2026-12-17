@@ -36,6 +36,7 @@ def _face_jump_kernel(left: wp.array(dtype=wp.int32),
                       prec: wp.array(dtype=wp.float64),
                       jump: wp.array(dtype=wp.float64),
                       sigma: wp.float64,
+                      lowphi_gate: int,
                       n_faces: int):
     tid = wp.tid()
     if tid >= n_faces:
@@ -48,12 +49,22 @@ def _face_jump_kernel(left: wp.array(dtype=wp.int32),
     phi_f = wp.float64(0.5) * (pl + pr)
     phi_max = wp.max(pl, pr)
     inside = wp.abs(dphi) > wp.float64(0.02)
-    if inside and phi_f >= wp.float64(0.005) and phi_max >= wp.float64(0.01):
-        pf = (prec[il] * pl + prec[ir] * pr) / wp.max(pl + pr, wp.float64(1e-12))
-        kf = wp.float64(0.5) * (kappa[il] + kappa[ir])
-        jump[tid] = (sigma * kf + pf) * dphi
+    if lowphi_gate != 0:
+        if inside and phi_f >= wp.float64(0.02) and phi_max >= wp.float64(0.05):
+            pf = (prec[il] * pl + prec[ir] * pr) / wp.max(pl + pr, wp.float64(1e-12))
+            kf = wp.float64(0.5) * (kappa[il] + kappa[ir])
+            t = wp.clamp((phi_f - wp.float64(0.02)) / wp.float64(0.13), wp.float64(0.0), wp.float64(1.0))
+            g = t * t * (wp.float64(3.0) - wp.float64(2.0) * t)
+            jump[tid] = g * (sigma * kf + pf) * dphi
+        else:
+            jump[tid] = wp.float64(0.0)
     else:
-        jump[tid] = wp.float64(0.0)
+        if inside and phi_f >= wp.float64(0.005) and phi_max >= wp.float64(0.01):
+            pf = (prec[il] * pl + prec[ir] * pr) / wp.max(pl + pr, wp.float64(1e-12))
+            kf = wp.float64(0.5) * (kappa[il] + kappa[ir])
+            jump[tid] = (sigma * kf + pf) * dphi
+        else:
+            jump[tid] = wp.float64(0.0)
 
 
 @wp.kernel
@@ -157,9 +168,10 @@ def face_jump_warp(mesh, phi, kappa_cell, sigma: float, p_recoil=None) -> np.nda
     k_wp = wp.from_numpy(k, device=_DEV)
     rec_wp = wp.from_numpy(rec, device=_DEV)
     out = wp.zeros(mesh.n_faces, dtype=wp.float64, device=_DEV)
+    lowphi_gate = 1 if os.environ.get("LPBF_GFM_LOWPHI_GATE", "0").strip() == "1" else 0
     wp.launch(_face_jump_kernel, dim=mesh.n_faces,
               inputs=[left, right, p_wp, k_wp, rec_wp, out,
-                      wp.float64(float(sigma)), int(mesh.n_faces)], device=_DEV)
+                      wp.float64(float(sigma)), int(lowphi_gate), int(mesh.n_faces)], device=_DEV)
     return out.numpy()
 
 
@@ -2583,9 +2595,11 @@ def run_fused_visc_mg_device(
 
     _tp = time.perf_counter()
     _tfj = time.perf_counter()
+    lowphi_gate = 1 if os.environ.get("LPBF_GFM_LOWPHI_GATE", "0").strip() == "1" else 0
     wp.launch(_face_jump_kernel, dim=nf,
               inputs=[mc["left"], mc["right"], mc["phi_c"], mc["kappa_c"],
-                      mc["prec_c"], mc["jump_f"], wp.float64(float(sigma)), int(nf)],
+                      mc["prec_c"], mc["jump_f"], wp.float64(float(sigma)),
+                      int(lowphi_gate), int(nf)],
               device=_DEV)
     t_face_jump_s = time.perf_counter() - _tfj
 

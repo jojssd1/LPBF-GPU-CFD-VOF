@@ -384,6 +384,29 @@ if WARP_AVAILABLE:
                 phi_adv[base + k] = phi_prev[base + k]
 
     @wp.kernel
+    def _freeze_solid_columns_full_kernel(
+        phi_adv: wp.array(dtype=wp.float64),
+        phi_prev: wp.array(dtype=wp.float64),
+        fl_arr: wp.array(dtype=wp.float64),
+        nx: int,
+        ny: int,
+        nz: int,
+    ):
+        """Powder-bed & multi-track safe solid column freeze: freezes column (i, j)
+        only if NO cell in the entire column 0..nz-1 contains molten metal (phi>0.05 & fl>=0.05)."""
+        ij = wp.tid()
+        if ij >= nx * ny:
+            return
+        base = ij * nz
+        has_liquid = int(0)
+        for k in range(nz):
+            if phi_prev[base + k] > wp.float64(0.05) and fl_arr[base + k] >= wp.float64(0.05):
+                has_liquid = 1
+        if has_liquid == 0:
+            for k in range(nz):
+                phi_adv[base + k] = phi_prev[base + k]
+
+    @wp.kernel
     def _pin_solid_and_top_exit_kernel(
         phi_arr: wp.array(dtype=wp.float64),
         fl_arr: wp.array(dtype=wp.float64),
@@ -877,12 +900,20 @@ class GPUResidentState:
                 q_arr = np.ascontiguousarray(p_cell, dtype=np.float64).ravel() / self.cell_vol
                 wp.copy(self.q_laser_vol, wp.from_numpy(q_arr, device="cpu"), count=nc)
             else:
+                from .optical import read_temp_optics_config as _read_topt, compute_plume_gate as _plume_gate
+                _topt = _read_topt()
+                _pscale = _plume_gate(
+                    getattr(self, "_last_evap_power_W", 0.0),
+                    _topt["plume_pevap_lo"],
+                    _topt["plume_pevap_hi"],
+                )
                 laser_info = trace_keyhole_rays_device(
                     self.phi, self.fl, self.q_laser_vol,
                     nx, ny, nz, dx, dy, dz,
                     float(beam_xy[0]), float(beam_xy[1]), laser_params,
                     device=_DEV, precision=cfg.warp_precision,
                     temp_1d_w=self.T,
+                    plume_scale=_pscale,
                 )
         else:
             self.q_laser_vol.zero_()
@@ -982,6 +1013,9 @@ class GPUResidentState:
                 dt, dx, dy, dz, nx, ny, nz,
                 open_top=self.open_top_p,
                 umax_xyz=(umx0, umy0, umz0),
+                phi_w=self.phi,
+                rho_l=float(cfg.rho_liquid),
+                rho_g=float(cfg.rho_gas),
             )
 
         # Pack current 3D velocity (plus g_z*dt) into mc["u_f"] directly in VRAM
@@ -1129,15 +1163,22 @@ class GPUResidentState:
 
         n_metal = cfg.n_metal_layers
         n_top_exit = int(os.environ.get("LPBF_TOP_SPATTER_OUTFLOW", "0").strip())
+        powder_freeze = (os.environ.get("LPBF_POWDER_FREEZE_MODE", "0").strip() == "1")
+        no_sub_refill = (os.environ.get("LPBF_NO_SUBSTRATE_REFILL", "0").strip() == "1")
+        pin_layers = min(2, int(n_metal)) if (no_sub_refill and n_metal is not None) else (int(n_metal) if n_metal is not None else 0)
         if n_metal is not None and n_metal > 0:
             if cfg.freeze_solid_surface:
-                wp.launch(_freeze_solid_columns_kernel, dim=nx * ny,
-                          inputs=[self.phi, self.phi_prev, self.fl, int(n_metal), nx, ny, nz], device=_DEV)
+                if powder_freeze:
+                    wp.launch(_freeze_solid_columns_full_kernel, dim=nx * ny,
+                              inputs=[self.phi, self.phi_prev, self.fl, nx, ny, nz], device=_DEV)
+                else:
+                    wp.launch(_freeze_solid_columns_kernel, dim=nx * ny,
+                              inputs=[self.phi, self.phi_prev, self.fl, int(n_metal), nx, ny, nz], device=_DEV)
             if cfg.pin_solid_substrate or (n_top_exit > 0 and (nz - n_top_exit) > n_metal + 2):
                 wp.launch(
                     _pin_solid_and_top_exit_kernel, dim=nc,
                     inputs=[self.phi, self.fl, int(1 if cfg.pin_solid_substrate else 0),
-                            int(n_metal), int(n_top_exit), nx, ny, nz],
+                            int(pin_layers), int(n_top_exit), nx, ny, nz],
                     device=_DEV,
                 )
         elif n_top_exit > 0:
@@ -1179,6 +1220,8 @@ class GPUResidentState:
             evap_M_mol=getattr(cfg, "M_mol_kg_per_mol", 0.047867),
             compute_evap_power=need_full_diag,
         )
+        if need_full_diag:
+            self._last_evap_power_W = float(evap_power_W)
 
         T_amb = float(getattr(cfg, "T_ambient_K", 300.0))
         nm_eff = int(n_metal) if (n_metal is not None and n_metal > 0) else 0

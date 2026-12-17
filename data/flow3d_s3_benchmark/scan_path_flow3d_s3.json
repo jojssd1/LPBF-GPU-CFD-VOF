@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "description": "FLOW-3D AM 2025R1 S-shaped 3-track continuous scan path (300 W, 1.23 m/s tracks, 5 m/s 20 us turns)",
+  "laser_off_us": 1991.219512,
+  "total_incident_energy_J": 0.597366,
+  "coordinate_mapping": {
+    "x_sim_minus_x_flow3d_um": 28.0,
+    "y_sim_minus_y_flow3d_um": 240.0
+  },
+  "segments": [
+    {
+      "name": "track_1",
+      "t0_us": 0.0,
+      "t1_us": 650.406504,
+      "x0_um": 128.0,
+      "y0_um": 140.0,
+      "x1_um": 928.0,
+      "y1_um": 140.0,
+      "power_W": 300.0
+    },
+    {
+      "name": "turn_1",
+      "t0_us": 650.406504,
+      "t1_us": 670.406504,
+      "x0_um": 928.0,
+      "y0_um": 140.0,
+      "x1_um": 928.0,
+      "y1_um": 240.0,
+      "power_W": 300.0
+    },
+    {
+      "name": "track_2",
+      "t0_us": 670.406504,
+      "t1_us": 1320.813008,
+      "x0_um": 928.0,
+      "y0_um": 240.0,
+      "x1_um": 128.0,
+      "y1_um": 240.0,
+      "power_W": 300.0
+    },
+    {
+      "name": "turn_2",
+      "t0_us": 1320.813008,
+      "t1_us": 1340.813008,
+      "x0_um": 128.0,
+      "y0_um": 240.0,
+      "x1_um": 128.0,
+      "y1_um": 340.0,
+      "power_W": 300.0
+    },
+    {
+      "name": "track_3",
+      "t0_us": 1340.813008,
+      "t1_us": 1991.219512,
+      "x0_um": 128.0,
+      "y0_um": 340.0,
+      "x1_um": 928.0,
+      "y1_um": 340.0,
+      "power_W": 300.0
+    }
+  ],
+  "waypoints": [
+    {
+      "t_us": 0.0,
+      "x_um": 128.0,
+      "y_um": 140.0,
+      "x_flow3d_um": 100.0,
+      "y_flow3d_um": -100.0,
+      "power_W": 300.0,
+      "label": "track1_start"
+    },
+    {
+      "t_us": 650.406504,
+      "x_um": 928.0,
+      "y_um": 140.0,
+      "x_flow3d_um": 900.0,
+      "y_flow3d_um": -100.0,
+      "power_W": 300.0,
+      "label": "turn1_start"
+    },
+    {
+      "t_us": 670.406504,
+      "x_um": 928.0,
+      "y_um": 240.0,
+      "x_flow3d_um": 900.0,
+      "y_flow3d_um": 0.0,
+      "power_W": 300.0,
+      "label": "track2_start"
+    },
+    {
+      "t_us": 1320.813008,
+      "x_um": 128.0,
+      "y_um": 240.0,
+      "x_flow3d_um": 100.0,
+      "y_flow3d_um": 0.0,
+      "power_W": 300.0,
+      "label": "turn2_start"
+    },
+    {
+      "t_us": 1340.813008,
+      "x_um": 128.0,
+      "y_um": 340.0,
+      "x_flow3d_um": 100.0,
+      "y_flow3d_um": 100.0,
+      "power_W": 300.0,
+      "label": "track3_start"
+    },
+    {
+      "t_us": 1991.219512,
+      "x_um": 928.0,
+      "y_um": 340.0,
+      "x_flow3d_um": 900.0,
+      "y_flow3d_um": 100.0,
+      "power_W": 0.0,
+      "label": "laser_off"
+    }
+  ]
+}

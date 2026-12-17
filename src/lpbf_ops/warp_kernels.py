@@ -443,12 +443,9 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
             last_hj = hit_j
             last_hk = hit_k
 
+            p_plume_hit = ft(0.0)
             if p_plume_carry > ft(0.0):
-                wp.atomic_add(power_out, hit_i, hit_j, hit_k, p_plume_carry)
-                if bounce == 0:
-                    p_first += p_plume_carry
-                else:
-                    p_multi += p_plume_carry
+                p_plume_hit = p_plume_carry
                 p_plume_carry = ft(0.0)
 
             n_out = wp_trilinear_outward_normal(
@@ -475,6 +472,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                 k_eff = k_sol_opt + s_t * (k_hot_opt - k_sol_opt)
             alpha_abs = wp_fresnel_absorptivity(cos_th, n_eff, k_eff)
             p_abs = p_rem * alpha_abs
+            p_dep = p_abs + p_plume_hit
             if beer_lambert_ell > ft(0.0):
                 ds_dep = ft(0.5) * beer_lambert_ell
                 w_sum = ft(0.0)
@@ -491,7 +489,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                         if ph_s >= ft(0.5):
                             w_sum += wp.exp(-s_m / beer_lambert_ell) * ph_s
                 if w_sum > ft(1.0e-12):
-                    inv_w = p_abs / w_sum
+                    inv_w = p_dep / w_sum
                     for m in range(8):
                         s_m = (ft(m) + ft(0.5)) * ds_dep
                         qpos = hit_pos - n_out * s_m
@@ -506,14 +504,14 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                                 wp.atomic_add(power_out, sx, sy, sz,
                                               wp.exp(-s_m / beer_lambert_ell) * ph_s * inv_w)
                 else:
-                    wp.atomic_add(power_out, hit_i, hit_j, hit_k, p_abs)
+                    wp.atomic_add(power_out, hit_i, hit_j, hit_k, p_dep)
             else:
-                wp.atomic_add(power_out, hit_i, hit_j, hit_k, p_abs)
+                wp.atomic_add(power_out, hit_i, hit_j, hit_k, p_dep)
 
             if bounce == 0:
-                p_first += p_abs
+                p_first += p_dep
             else:
-                p_multi += p_abs
+                p_multi += p_dep
 
             p_rem -= p_abs
             bounce += 1
@@ -1006,6 +1004,7 @@ def trace_keyhole_rays_warp_or_cpu(
     precision: str = "fp64",
     liquid_fraction: np.ndarray | None = None,
     temp: np.ndarray | None = None,
+    plume_scale: float = 1.0,
 ) -> tuple[np.ndarray, dict]:
     """Multi-reflection Fresnel keyhole ray-tracing via Warp GPU or CPU fallback."""
     prec = _normalize_precision(precision)
@@ -1131,7 +1130,7 @@ def trace_keyhole_rays_warp_or_cpu(
         gbuf["temp"] = wp.zeros((nx, ny, nz), dtype=ft, device=dev)
     temp_wp = gbuf["temp"]
     use_temp_opt = 1 if (t_opt["enabled"] and temp is not None) else 0
-    plume_atten = float(t_opt["plume_atten"]) if temp is not None else 0.0
+    plume_atten = float(t_opt["plume_atten"]) * max(0.0, float(plume_scale)) if temp is not None else 0.0
     if (use_temp_opt == 1 or plume_atten > 0.0) and temp is not None:
         t_arr = np.ascontiguousarray(np.asarray(temp, dtype=np_dt))
         wp.copy(temp_wp, wp.from_numpy(t_arr, dtype=ft, device="cpu"))
@@ -1201,6 +1200,7 @@ def trace_keyhole_rays_device(
     device: str = "cuda",
     precision: str = "fp64",
     temp_1d_w: Any = None,
+    plume_scale: float = 1.0,
 ) -> dict:
     """Device-resident keyhole ray-tracing reading VRAM phi/fl and writing q_vol [W/m^3].
 
@@ -1317,7 +1317,7 @@ def trace_keyhole_rays_device(
         gbuf["temp"] = wp.zeros((nx, ny, nz), dtype=ft, device=dev)
     temp_wp = gbuf["temp"]
     use_temp_opt = 1 if (t_opt["enabled"] and temp_1d_w is not None) else 0
-    plume_atten = float(t_opt["plume_atten"]) if temp_1d_w is not None else 0.0
+    plume_atten = float(t_opt["plume_atten"]) * max(0.0, float(plume_scale)) if temp_1d_w is not None else 0.0
     if (use_temp_opt == 1 or plume_atten > 0.0) and temp_1d_w is not None:
         wp.launch(k["copy_1d_to_3d"], dim=nc, inputs=[temp_1d_w, temp_wp, int(nx), int(ny), int(nz)], device=dev)
 

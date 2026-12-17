@@ -230,6 +230,269 @@ if WARP_AVAILABLE:
 
         uz_out[fid] = wc - dt * (u_adv * dw_dx + v_adv * dw_dy + wc * dw_dz)
 
+    @wp.func
+    def _face_rho_x(phi: wp.array(dtype=wp.float64), i: int, j: int, k: int,
+                    ny: int, nz: int, rho_l: wp.float64, rho_g: wp.float64) -> wp.float64:
+        pl = phi[((i - 1) * ny + j) * nz + k]
+        pr = phi[(i * ny + j) * nz + k]
+        return rho_g + (rho_l - rho_g) * wp.float64(0.5) * (pl + pr)
+
+    @wp.func
+    def _face_rho_y(phi: wp.array(dtype=wp.float64), i: int, j: int, k: int,
+                    ny: int, nz: int, rho_l: wp.float64, rho_g: wp.float64) -> wp.float64:
+        pl = phi[(i * ny + (j - 1)) * nz + k]
+        pr = phi[(i * ny + j) * nz + k]
+        return rho_g + (rho_l - rho_g) * wp.float64(0.5) * (pl + pr)
+
+    @wp.func
+    def _face_rho_z(phi: wp.array(dtype=wp.float64), i: int, j: int, k: int,
+                    ny: int, nz: int, rho_l: wp.float64, rho_g: wp.float64) -> wp.float64:
+        pl = phi[(i * ny + j) * nz + (k - 1)]
+        pr = phi[(i * ny + j) * nz + k]
+        return rho_g + (rho_l - rho_g) * wp.float64(0.5) * (pl + pr)
+
+    @wp.kernel
+    def _advect_ux_rho_kernel(
+        ux: wp.array(dtype=wp.float64),
+        uy: wp.array(dtype=wp.float64),
+        uz: wp.array(dtype=wp.float64),
+        phi: wp.array(dtype=wp.float64),
+        ux_out: wp.array(dtype=wp.float64),
+        dt: wp.float64,
+        inv_dx: wp.float64,
+        inv_dy: wp.float64,
+        inv_dz: wp.float64,
+        rho_l: wp.float64,
+        rho_g: wp.float64,
+        nx: int, ny: int, nz: int,
+    ):
+        fid = wp.tid()
+        n_ux = (nx + 1) * ny * nz
+        if fid >= n_ux:
+            return
+        sy = ny * nz
+        i = fid / sy
+        rem = fid - i * sy
+        j = rem / nz
+        k = rem - j * nz
+
+        uc = ux[fid]
+        if i == 0 or i == nx:
+            ux_out[fid] = uc
+            return
+
+        v00 = uy[((i - 1) * (ny + 1) + j) * nz + k]
+        v10 = uy[(i * (ny + 1) + j) * nz + k]
+        v01 = uy[((i - 1) * (ny + 1) + (j + 1)) * nz + k]
+        v11 = uy[(i * (ny + 1) + (j + 1)) * nz + k]
+        v_adv = wp.float64(0.25) * (v00 + v10 + v01 + v11)
+
+        w00 = uz[((i - 1) * ny + j) * (nz + 1) + k]
+        w10 = uz[(i * ny + j) * (nz + 1) + k]
+        w01 = uz[((i - 1) * ny + j) * (nz + 1) + (k + 1)]
+        w11 = uz[(i * ny + j) * (nz + 1) + (k + 1)]
+        w_adv = wp.float64(0.25) * (w00 + w10 + w01 + w11)
+
+        rho_c = wp.max(_face_rho_x(phi, i, j, k, ny, nz, rho_l, rho_g), wp.float64(1e-30))
+
+        du_dx = wp.float64(0.0)
+        if uc >= wp.float64(0.0):
+            rho_u = rho_c
+            if i > 1:
+                rho_u = _face_rho_x(phi, i - 1, j, k, ny, nz, rho_l, rho_g)
+            du_dx = wp.min(wp.float64(1.0), rho_u / rho_c) * (uc - ux[fid - sy]) * inv_dx
+        else:
+            rho_u = rho_c
+            if i < nx - 1:
+                rho_u = _face_rho_x(phi, i + 1, j, k, ny, nz, rho_l, rho_g)
+            du_dx = wp.min(wp.float64(1.0), rho_u / rho_c) * (ux[fid + sy] - uc) * inv_dx
+
+        du_dy = wp.float64(0.0)
+        if v_adv >= wp.float64(0.0):
+            if j > 0:
+                rho_u = _face_rho_x(phi, i, j - 1, k, ny, nz, rho_l, rho_g)
+                du_dy = wp.min(wp.float64(1.0), rho_u / rho_c) * (uc - ux[fid - nz]) * inv_dy
+        else:
+            if j < ny - 1:
+                rho_u = _face_rho_x(phi, i, j + 1, k, ny, nz, rho_l, rho_g)
+                du_dy = wp.min(wp.float64(1.0), rho_u / rho_c) * (ux[fid + nz] - uc) * inv_dy
+
+        du_dz = wp.float64(0.0)
+        if w_adv >= wp.float64(0.0):
+            if k > 0:
+                rho_u = _face_rho_x(phi, i, j, k - 1, ny, nz, rho_l, rho_g)
+                du_dz = wp.min(wp.float64(1.0), rho_u / rho_c) * (uc - ux[fid - 1]) * inv_dz
+        else:
+            if k < nz - 1:
+                rho_u = _face_rho_x(phi, i, j, k + 1, ny, nz, rho_l, rho_g)
+                du_dz = wp.min(wp.float64(1.0), rho_u / rho_c) * (ux[fid + 1] - uc) * inv_dz
+
+        ux_out[fid] = uc - dt * (uc * du_dx + v_adv * du_dy + w_adv * du_dz)
+
+    @wp.kernel
+    def _advect_uy_rho_kernel(
+        ux: wp.array(dtype=wp.float64),
+        uy: wp.array(dtype=wp.float64),
+        uz: wp.array(dtype=wp.float64),
+        phi: wp.array(dtype=wp.float64),
+        uy_out: wp.array(dtype=wp.float64),
+        dt: wp.float64,
+        inv_dx: wp.float64,
+        inv_dy: wp.float64,
+        inv_dz: wp.float64,
+        rho_l: wp.float64,
+        rho_g: wp.float64,
+        nx: int, ny: int, nz: int,
+    ):
+        fid = wp.tid()
+        n_uy = nx * (ny + 1) * nz
+        if fid >= n_uy:
+            return
+        sy = (ny + 1) * nz
+        i = fid / sy
+        rem = fid - i * sy
+        j = rem / nz
+        k = rem - j * nz
+
+        vc = uy[fid]
+        if j == 0 or j == ny:
+            uy_out[fid] = vc
+            return
+
+        u00 = ux[(i * ny + (j - 1)) * nz + k]
+        u10 = ux[((i + 1) * ny + (j - 1)) * nz + k]
+        u01 = ux[(i * ny + j) * nz + k]
+        u11 = ux[((i + 1) * ny + j) * nz + k]
+        u_adv = wp.float64(0.25) * (u00 + u10 + u01 + u11)
+
+        w00 = uz[(i * ny + (j - 1)) * (nz + 1) + k]
+        w10 = uz[(i * ny + j) * (nz + 1) + k]
+        w01 = uz[(i * ny + (j - 1)) * (nz + 1) + (k + 1)]
+        w11 = uz[(i * ny + j) * (nz + 1) + (k + 1)]
+        w_adv = wp.float64(0.25) * (w00 + w10 + w01 + w11)
+
+        rho_c = wp.max(_face_rho_y(phi, i, j, k, ny, nz, rho_l, rho_g), wp.float64(1e-30))
+
+        dv_dx = wp.float64(0.0)
+        if u_adv >= wp.float64(0.0):
+            if i > 0:
+                rho_u = _face_rho_y(phi, i - 1, j, k, ny, nz, rho_l, rho_g)
+                dv_dx = wp.min(wp.float64(1.0), rho_u / rho_c) * (vc - uy[fid - sy]) * inv_dx
+        else:
+            if i < nx - 1:
+                rho_u = _face_rho_y(phi, i + 1, j, k, ny, nz, rho_l, rho_g)
+                dv_dx = wp.min(wp.float64(1.0), rho_u / rho_c) * (uy[fid + sy] - vc) * inv_dx
+
+        dv_dy = wp.float64(0.0)
+        if vc >= wp.float64(0.0):
+            rho_u = rho_c
+            if j > 1:
+                rho_u = _face_rho_y(phi, i, j - 1, k, ny, nz, rho_l, rho_g)
+            dv_dy = wp.min(wp.float64(1.0), rho_u / rho_c) * (vc - uy[fid - nz]) * inv_dy
+        else:
+            rho_u = rho_c
+            if j < ny - 1:
+                rho_u = _face_rho_y(phi, i, j + 1, k, ny, nz, rho_l, rho_g)
+            dv_dy = wp.min(wp.float64(1.0), rho_u / rho_c) * (uy[fid + nz] - vc) * inv_dy
+
+        dv_dz = wp.float64(0.0)
+        if w_adv >= wp.float64(0.0):
+            if k > 0:
+                rho_u = _face_rho_y(phi, i, j, k - 1, ny, nz, rho_l, rho_g)
+                dv_dz = wp.min(wp.float64(1.0), rho_u / rho_c) * (vc - uy[fid - 1]) * inv_dz
+        else:
+            if k < nz - 1:
+                rho_u = _face_rho_y(phi, i, j, k + 1, ny, nz, rho_l, rho_g)
+                dv_dz = wp.min(wp.float64(1.0), rho_u / rho_c) * (uy[fid + 1] - vc) * inv_dz
+
+        uy_out[fid] = vc - dt * (u_adv * dv_dx + vc * dv_dy + w_adv * dv_dz)
+
+    @wp.kernel
+    def _advect_uz_rho_kernel(
+        ux: wp.array(dtype=wp.float64),
+        uy: wp.array(dtype=wp.float64),
+        uz: wp.array(dtype=wp.float64),
+        phi: wp.array(dtype=wp.float64),
+        uz_out: wp.array(dtype=wp.float64),
+        dt: wp.float64,
+        inv_dx: wp.float64,
+        inv_dy: wp.float64,
+        inv_dz: wp.float64,
+        rho_l: wp.float64,
+        rho_g: wp.float64,
+        open_top: int,
+        nx: int, ny: int, nz: int,
+    ):
+        fid = wp.tid()
+        n_uz = nx * ny * (nz + 1)
+        if fid >= n_uz:
+            return
+        sy = ny * (nz + 1)
+        sz = nz + 1
+        i = fid / sy
+        rem = fid - i * sy
+        j = rem / sz
+        k = rem - j * sz
+
+        wc = uz[fid]
+        if k == 0:
+            uz_out[fid] = wc
+            return
+        if k == nz:
+            if open_top == 1 and wc > wp.float64(0.0):
+                uz_out[fid] = wc - dt * wc * (wc - uz[fid - 1]) * inv_dz
+            else:
+                uz_out[fid] = wc
+            return
+
+        u00 = ux[(i * ny + j) * nz + (k - 1)]
+        u10 = ux[((i + 1) * ny + j) * nz + (k - 1)]
+        u01 = ux[(i * ny + j) * nz + k]
+        u11 = ux[((i + 1) * ny + j) * nz + k]
+        u_adv = wp.float64(0.25) * (u00 + u10 + u01 + u11)
+
+        v00 = uy[(i * (ny + 1) + j) * nz + (k - 1)]
+        v10 = uy[(i * (ny + 1) + (j + 1)) * nz + (k - 1)]
+        v01 = uy[(i * (ny + 1) + j) * nz + k]
+        v11 = uy[(i * (ny + 1) + (j + 1)) * nz + k]
+        v_adv = wp.float64(0.25) * (v00 + v10 + v01 + v11)
+
+        rho_c = wp.max(_face_rho_z(phi, i, j, k, ny, nz, rho_l, rho_g), wp.float64(1e-30))
+
+        dw_dx = wp.float64(0.0)
+        if u_adv >= wp.float64(0.0):
+            if i > 0:
+                rho_u = _face_rho_z(phi, i - 1, j, k, ny, nz, rho_l, rho_g)
+                dw_dx = wp.min(wp.float64(1.0), rho_u / rho_c) * (wc - uz[fid - sy]) * inv_dx
+        else:
+            if i < nx - 1:
+                rho_u = _face_rho_z(phi, i + 1, j, k, ny, nz, rho_l, rho_g)
+                dw_dx = wp.min(wp.float64(1.0), rho_u / rho_c) * (uz[fid + sy] - wc) * inv_dx
+
+        dw_dy = wp.float64(0.0)
+        if v_adv >= wp.float64(0.0):
+            if j > 0:
+                rho_u = _face_rho_z(phi, i, j - 1, k, ny, nz, rho_l, rho_g)
+                dw_dy = wp.min(wp.float64(1.0), rho_u / rho_c) * (wc - uz[fid - sz]) * inv_dy
+        else:
+            if j < ny - 1:
+                rho_u = _face_rho_z(phi, i, j + 1, k, ny, nz, rho_l, rho_g)
+                dw_dy = wp.min(wp.float64(1.0), rho_u / rho_c) * (uz[fid + sz] - wc) * inv_dy
+
+        dw_dz = wp.float64(0.0)
+        if wc >= wp.float64(0.0):
+            rho_u = rho_c
+            if k > 1:
+                rho_u = _face_rho_z(phi, i, j, k - 1, ny, nz, rho_l, rho_g)
+            dw_dz = wp.min(wp.float64(1.0), rho_u / rho_c) * (wc - uz[fid - 1]) * inv_dz
+        else:
+            rho_u = rho_c
+            if k < nz - 1:
+                rho_u = _face_rho_z(phi, i, j, k + 1, ny, nz, rho_l, rho_g)
+            dw_dz = wp.min(wp.float64(1.0), rho_u / rho_c) * (uz[fid + 1] - wc) * inv_dz
+
+        uz_out[fid] = wc - dt * (u_adv * dw_dx + v_adv * dw_dy + wc * dw_dz)
+
 
 _MOM_BUF_CACHE: dict = {}
 
@@ -420,6 +683,9 @@ def advect_momentum_mac_device(
     open_top: bool = False,
     max_cfl: float = 0.4,
     umax_xyz: tuple[float, float, float] | None = None,
+    phi_w=None,
+    rho_l: float = 4120.0,
+    rho_g: float = 1.6,
 ) -> int:
     """In-place device-resident sub-cycled upwind momentum advection u <- u - dt*(u.grad)u.
 
@@ -453,19 +719,35 @@ def advect_momentum_mac_device(
     inv_dx, inv_dy, inv_dz = 1.0 / dx, 1.0 / dy, 1.0 / dz
     ot = 1 if open_top else 0
 
+    import os as _os
+    use_rho_gate = (phi_w is not None) and (_os.environ.get("LPBF_ADVECT_RHO_GATE", "0").strip() == "1")
     for _ in range(n_sub):
-        wp.launch(_advect_ux_kernel, dim=n_ux,
-                  inputs=[ux_cur, uy_cur, uz_cur, ux_nxt, wp.float64(sub_dt),
-                          wp.float64(inv_dx), wp.float64(inv_dy), wp.float64(inv_dz),
-                          nx, ny, nz], device=_DEV)
-        wp.launch(_advect_uy_kernel, dim=n_uy,
-                  inputs=[ux_cur, uy_cur, uz_cur, uy_nxt, wp.float64(sub_dt),
-                          wp.float64(inv_dx), wp.float64(inv_dy), wp.float64(inv_dz),
-                          nx, ny, nz], device=_DEV)
-        wp.launch(_advect_uz_kernel, dim=n_uz,
-                  inputs=[ux_cur, uy_cur, uz_cur, uz_nxt, wp.float64(sub_dt),
-                          wp.float64(inv_dx), wp.float64(inv_dy), wp.float64(inv_dz),
-                          ot, nx, ny, nz], device=_DEV)
+        if use_rho_gate:
+            wp.launch(_advect_ux_rho_kernel, dim=n_ux,
+                      inputs=[ux_cur, uy_cur, uz_cur, phi_w, ux_nxt, wp.float64(sub_dt),
+                              wp.float64(inv_dx), wp.float64(inv_dy), wp.float64(inv_dz),
+                              wp.float64(rho_l), wp.float64(rho_g), nx, ny, nz], device=_DEV)
+            wp.launch(_advect_uy_rho_kernel, dim=n_uy,
+                      inputs=[ux_cur, uy_cur, uz_cur, phi_w, uy_nxt, wp.float64(sub_dt),
+                              wp.float64(inv_dx), wp.float64(inv_dy), wp.float64(inv_dz),
+                              wp.float64(rho_l), wp.float64(rho_g), nx, ny, nz], device=_DEV)
+            wp.launch(_advect_uz_rho_kernel, dim=n_uz,
+                      inputs=[ux_cur, uy_cur, uz_cur, phi_w, uz_nxt, wp.float64(sub_dt),
+                              wp.float64(inv_dx), wp.float64(inv_dy), wp.float64(inv_dz),
+                              wp.float64(rho_l), wp.float64(rho_g), ot, nx, ny, nz], device=_DEV)
+        else:
+            wp.launch(_advect_ux_kernel, dim=n_ux,
+                      inputs=[ux_cur, uy_cur, uz_cur, ux_nxt, wp.float64(sub_dt),
+                              wp.float64(inv_dx), wp.float64(inv_dy), wp.float64(inv_dz),
+                              nx, ny, nz], device=_DEV)
+            wp.launch(_advect_uy_kernel, dim=n_uy,
+                      inputs=[ux_cur, uy_cur, uz_cur, uy_nxt, wp.float64(sub_dt),
+                              wp.float64(inv_dx), wp.float64(inv_dy), wp.float64(inv_dz),
+                              nx, ny, nz], device=_DEV)
+            wp.launch(_advect_uz_kernel, dim=n_uz,
+                      inputs=[ux_cur, uy_cur, uz_cur, uz_nxt, wp.float64(sub_dt),
+                              wp.float64(inv_dx), wp.float64(inv_dy), wp.float64(inv_dz),
+                              ot, nx, ny, nz], device=_DEV)
         ux_cur, ux_nxt = ux_nxt, ux_cur
         uy_cur, uy_nxt = uy_nxt, uy_cur
         uz_cur, uz_nxt = uz_nxt, uz_cur

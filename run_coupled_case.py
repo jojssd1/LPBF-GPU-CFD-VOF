@@ -155,6 +155,67 @@ def metal_clearance_um(phi, T, centers, n_cells: int, t_liq: float,
     }
 
 
+def eval_scan_path(scan_data: dict, t_s: float) -> tuple[float, float, float]:
+    """Evaluate piecewise-linear multi-track scan path JSON at time t_s [s].
+    Returns (bx_m, by_m, power_W). Returns power_W=0.0 once past all segments."""
+    t_us = t_s * 1e6
+    segs = scan_data.get("segments", [])
+    for seg in segs:
+        t0 = float(seg["t0_us"])
+        t1 = float(seg["t1_us"])
+        if t0 <= t_us <= t1 + 1e-9:
+            alpha = 0.0 if t1 <= t0 else min(1.0, max(0.0, (t_us - t0) / (t1 - t0)))
+            bx_um = float(seg["x0_um"]) + alpha * (float(seg["x1_um"]) - float(seg["x0_um"]))
+            by_um = float(seg["y0_um"]) + alpha * (float(seg["y1_um"]) - float(seg["y0_um"]))
+            return bx_um * 1e-6, by_um * 1e-6, float(seg["power_W"])
+    if segs:
+        last = segs[-1]
+        return float(last["x1_um"]) * 1e-6, float(last["y1_um"]) * 1e-6, 0.0
+    return 0.0, 0.0, 0.0
+
+
+def rasterize_powder_json(
+    powder_data: dict,
+    phi: np.ndarray,
+    dx_um: float,
+    n_metal: int,
+    sub_n: int = 5,
+) -> tuple[int, float]:
+    """Supersampled (sub_n^3) spherical powder bed rasterization into phi (in-place)
+    above substrate layer n_metal. Returns (n_particles, total_vof_powder_vol_um3)."""
+    nx, ny, nz = phi.shape
+    offs = (np.arange(sub_n, dtype=np.float64) + 0.5) * (dx_um / sub_n)
+    ox, oy, oz = np.meshgrid(offs, offs, offs, indexing="ij")
+    inv_sub3 = 1.0 / float(sub_n ** 3)
+    particles = powder_data.get("particles", [])
+    for pt in particles:
+        cx, cy, cz, r = float(pt["x_um"]), float(pt["y_um"]), float(pt["z_um"]), float(pt["r_um"])
+        r2 = r * r
+        ix0 = max(0, int(math.floor((cx - r) / dx_um)))
+        ix1 = min(nx, int(math.ceil((cx + r) / dx_um)))
+        iy0 = max(0, int(math.floor((cy - r) / dx_um)))
+        iy1 = min(ny, int(math.ceil((cy + r) / dx_um)))
+        iz0 = max(n_metal, int(math.floor((cz - r) / dx_um)))
+        iz1 = min(nz, int(math.ceil((cz + r) / dx_um)))
+        if ix1 <= ix0 or iy1 <= iy0 or iz1 <= iz0:
+            continue
+        xs = np.arange(ix0, ix1, dtype=np.float64) * dx_um
+        ys = np.arange(iy0, iy1, dtype=np.float64) * dx_um
+        zs = np.arange(iz0, iz1, dtype=np.float64) * dx_um
+        for ii, x_cell in enumerate(xs):
+            dx2 = (x_cell + ox - cx) ** 2
+            for jj, y_cell in enumerate(ys):
+                dxy2 = dx2 + (y_cell + oy - cy) ** 2
+                for kk, z_cell in enumerate(zs):
+                    dist2 = dxy2 + (z_cell + oz - cz) ** 2
+                    frac = float(np.count_nonzero(dist2 <= r2)) * inv_sub3
+                    if frac > 0.0:
+                        val = phi[ix0 + ii, iy0 + jj, iz0 + kk] + frac
+                        phi[ix0 + ii, iy0 + jj, iz0 + kk] = 1.0 if val > 1.0 else val
+    powder_vol_um3 = float(phi[:, :, n_metal:].sum()) * (dx_um ** 3)
+    return len(particles), powder_vol_um3
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Run coupled LPBF free-surface VOF + ray-tracing + thermo-fluid simulation with 4-tier correctness verification."
@@ -247,6 +308,10 @@ def main() -> int:
                     help="Relative tolerance for Warp viscous Jacobi-PCG (default: 1e-7)")
     ap.add_argument("--gpu-resident", action="store_true",
                     help="Keep all 3-D fields resident on GPU across steps (also LPBF_GPU_RESIDENT=1)")
+    ap.add_argument("--powder-json", default=None,
+                    help="Optional 3D spherical powder bed JSON to rasterize above substrate n_metal")
+    ap.add_argument("--scan-path-json", default=None,
+                    help="Optional piecewise-linear multi-track laser scan path JSON (overrides linear bx/by/P)")
     args = ap.parse_args()
 
     cfg_data = json.loads(Path(args.config).read_text(encoding="utf-8-sig"))
@@ -279,6 +344,21 @@ def main() -> int:
     # Initial state: flat metal substrate occupying bottom n_metal layers at T0_init
     phi = np.zeros((nx, ny, nz), dtype=float)
     phi[:, :, :n_metal] = 1.0
+    if args.powder_json is not None:
+        powder_data = json.loads(Path(args.powder_json).read_text(encoding="utf-8-sig"))
+        n_part, p_vol_um3 = rasterize_powder_json(powder_data, phi, float(args.dx_um), n_metal, sub_n=5)
+        os.environ.setdefault("LPBF_POWDER_FREEZE_MODE", "1")
+        os.environ.setdefault("LPBF_NO_SUBSTRATE_REFILL", "1")
+        print(f"[POWDER INIT] Loaded {n_part} spheres from {Path(args.powder_json).name} | "
+              f"VOF powder vol={p_vol_um3:.1f} um^3 (mean equiv thick over domain="
+              f"{p_vol_um3 / (nx * ny * args.dx_um**2):.2f} um) | "
+              f"POWDER_FREEZE=1 NO_SUBSTRATE_REFILL=1", flush=True)
+    scan_path_data = None
+    if args.scan_path_json is not None:
+        scan_path_data = json.loads(Path(args.scan_path_json).read_text(encoding="utf-8-sig"))
+        os.environ.setdefault("LPBF_NO_SUBSTRATE_REFILL", "1")
+        print(f"[SCAN PATH] Loaded {len(scan_path_data.get('segments', []))} segments from "
+              f"{Path(args.scan_path_json).name} (laser_off={scan_path_data.get('laser_off_us')} us)", flush=True)
     T = np.full((nx, ny, nz), T0_init, dtype=float)
     T_peak = T.copy()
     p = np.zeros(nx * ny * nz, dtype=float)
@@ -428,6 +508,11 @@ def main() -> int:
     vtk_frames: list[tuple[float, str]] = []
     if vtk_dir is not None:
         vtk_dir.mkdir(parents=True, exist_ok=True)
+        if args.powder_json is not None:
+            fl0 = np.zeros((nx, ny, nz), dtype=float)
+            frame0 = vtk_dir / "frame_00000.vtk"
+            write_paraview_vtk(frame0, centers, phi, T, p, u, fl0, material, nx, ny, nz, dx)
+            vtk_frames.append((0.0, frame0.name))
 
     diag_rows: list[dict] = []
     diag_csv = Path(args.diag_csv).resolve() if args.diag_csv else None
@@ -478,20 +563,26 @@ def main() -> int:
             dt_step = float(args.dt)
         step += 1
         t_cur = t_sim
-        bx = x0_beam + speed_m_s * t_cur
-        if beam_clamp is not None:
-            bx = min(bx, beam_clamp)
-        by = y0_beam
-
         step_laser = laser_params
-        if power_wf is not None:
-            p_now = float(np.interp(t_cur, power_wf[0], power_wf[1], left=0.0, right=0.0))
+        if scan_path_data is not None:
+            bx, by, p_now = eval_scan_path(scan_path_data, t_cur)
             if p_now > 1.0e-3:
-                # [D13] preserve every optical override (n, k, k_solid, etc.) on
-                # every waveform step; the old manual reconstruction dropped them.
                 step_laser = replace(laser_params, power_w=p_now)
             else:
                 step_laser = None
+        else:
+            bx = x0_beam + speed_m_s * t_cur
+            if beam_clamp is not None:
+                bx = min(bx, beam_clamp)
+            by = y0_beam
+            if power_wf is not None:
+                p_now = float(np.interp(t_cur, power_wf[0], power_wf[1], left=0.0, right=0.0))
+                if p_now > 1.0e-3:
+                    # [D13] preserve every optical override (n, k, k_solid, etc.) on
+                    # every waveform step; the old manual reconstruction dropped them.
+                    step_laser = replace(laser_params, power_w=p_now)
+                else:
+                    step_laser = None
 
         t_sim_next = t_sim + dt_step
         audit_stride = max(1, int(args.audit_stride))
@@ -611,6 +702,8 @@ def main() -> int:
                 "melted_metal_cells": diag["melted_metal_cells"],
                 "vof_substeps": diag["vof_substeps"],
                 "cond_substeps": diag["cond_substeps"],
+                "beam_x_um": bx * 1e6,
+                "beam_y_um": by * 1e6,
             }
             diag_rows.append(row)
             if diag_csv is not None:

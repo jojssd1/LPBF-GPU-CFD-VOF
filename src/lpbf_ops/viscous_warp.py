@@ -107,7 +107,7 @@ if WARP_AVAILABLE:
             if not (axis != 0 and sym_axis == 0 and sym_side < 0):
                 d += vhx * mc * wx
         if i == dnx - 1:
-            if not (axis != 0 and sym_axis == 0 and sym_side != 0):
+            if not (axis != 0 and sym_axis == 0 and sym_side > 0):
                 d += vhx * mc * wx
 
         # y boundaries (dir 1)
@@ -118,7 +118,7 @@ if WARP_AVAILABLE:
             if not (axis != 1 and sym_axis == 1 and sym_side < 0):
                 d += vhy * mc * wy
         if j == dny - 1:
-            if not (axis != 1 and sym_axis == 1 and sym_side != 0):
+            if not (axis != 1 and sym_axis == 1 and sym_side > 0):
                 d += vhy * mc * wy
 
         # z boundaries (dir 2)
@@ -130,9 +130,9 @@ if WARP_AVAILABLE:
                 d += vhz * mc * wz
         if k == dnz - 1:
             skip_hi = int(0)
-            if axis != 2 and sym_axis == 2 and sym_side != 0:
+            if axis != 2 and sym_axis == 2 and sym_side > 0:
                 skip_hi = int(1)
-            if free_top == 1 and axis != 2:
+            if free_top == 1:
                 skip_hi = int(1)
             if skip_hi == 0:
                 d += vhz * mc * wz

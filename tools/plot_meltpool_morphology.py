@@ -162,7 +162,61 @@ def _filter_isolated_1cell(phi_3d: np.ndarray, thresh: float = 0.5) -> np.ndarra
     return out
 
 
-def _plot_xz(ax, data: dict, m: dict, t_liq: float, t_boil: float, title: str, show_cb: bool = False):
+def _gaussian_1d(arr: np.ndarray, sigma: float, axis: int) -> np.ndarray:
+    """Separable 1-D Gaussian filter (pure NumPy, edge-clamped)."""
+    if sigma <= 0.0:
+        return arr
+    rad = max(1, int(round(3.0 * sigma)))
+    k = np.arange(-rad, rad + 1, dtype=float)
+    w = np.exp(-0.5 * (k / sigma) ** 2)
+    w /= w.sum()
+    pad_w = [(rad, rad) if a == axis else (0, 0) for a in range(arr.ndim)]
+    padded = np.pad(arr, pad_w, mode="edge")
+    return np.apply_along_axis(lambda v: np.convolve(v, w, mode="valid"), axis, padded)
+
+
+def _upsample_2d(
+    x: np.ndarray,
+    z: np.ndarray,
+    phi: np.ndarray,
+    T: np.ndarray,
+    factor: int = 4,
+    phi_sigma_cells: float = 0.55,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Sub-grid 4x bicubic/bilinear isosurface interpolation for ParaView-grade rendering.
+
+    Physical metrics are always computed on the raw VOF grid; this only refines
+    the 2-D display slice so 3-um cell stair-steps do not distort the phi=0.5 contour.
+    """
+    if factor <= 1:
+        return x, z, phi, T
+    nz, nx = phi.shape
+    xf = np.linspace(float(x[0]), float(x[-1]), (nx - 1) * factor + 1)
+    zf = np.linspace(float(z[0]), float(z[-1]), (nz - 1) * factor + 1)
+    try:
+        from scipy.ndimage import zoom, gaussian_filter
+        # Smooth phi gently (~0.55 cell) before cubic upsampling so phi=0.5 is C^2 smooth
+        phi_s = gaussian_filter(phi.astype(float), sigma=phi_sigma_cells, mode="nearest") if phi_sigma_cells > 0 else phi.astype(float)
+        phi_f = zoom(phi_s, (len(zf) / nz, len(xf) / nx), order=3, mode="nearest")
+        T_f = zoom(T.astype(float), (len(zf) / nz, len(xf) / nx), order=3, mode="nearest")
+        T_f = np.clip(T_f, float(T.min()), float(T.max()))
+    except Exception:
+        # Pure-NumPy bilinear upsampling + separable Gaussian smoothing
+        phi_s = _gaussian_1d(_gaussian_1d(phi.astype(float), phi_sigma_cells, 0), phi_sigma_cells, 1)
+        def _interp2(a):
+            tmp = np.empty((nz, len(xf)), dtype=float)
+            for iz in range(nz):
+                tmp[iz] = np.interp(xf, x, a[iz])
+            out = np.empty((len(zf), len(xf)), dtype=float)
+            for ix in range(len(xf)):
+                out[:, ix] = np.interp(zf, z, tmp[:, ix])
+            return out
+        phi_f = _interp2(phi_s)
+        T_f = _interp2(T.astype(float))
+    return xf, zf, phi_f, T_f
+
+
+def _plot_xz(ax, data: dict, m: dict, t_liq: float, t_boil: float, title: str, show_cb: bool = False, smooth_iso: bool = True):
     dx, dy, dz = data["spacing"] * 1e6
     nx, ny, nz = data["nx"], data["ny"], data["nz"]
     x = (np.arange(nx) + 0.5) * dx
@@ -174,16 +228,21 @@ def _plot_xz(ax, data: dict, m: dict, t_liq: float, t_boil: float, title: str, s
     if fl.ndim == 3:
         fl = fl[:, 0, :].T
 
-    T_vis = np.ma.masked_where(phi < 0.5, T)
+    if smooth_iso:
+        x_v, z_v, phi_v, T_p = _upsample_2d(x, z, phi, T, factor=4, phi_sigma_cells=0.55)
+    else:
+        x_v, z_v, phi_v, T_p = x, z, phi, T
+
+    T_vis = np.ma.masked_where(phi_v < 0.5, T_p)
     ax.set_facecolor("#e8ecf0")
-    im = ax.pcolormesh(x, z, T_vis, cmap="inferno", vmin=300, vmax=max(3800, min(4500, m["T_max_K"])), shading="auto")
+    im = ax.pcolormesh(x_v, z_v, T_vis, cmap="inferno", vmin=300, vmax=max(3800, min(4500, m["T_max_K"])), shading="auto")
     ax.axhline(0.0, color="#666666", lw=0.7, ls=":")
-    if np.any(phi < 0.5) and np.any(phi > 0.5):
-        ax.contour(x, z, phi, levels=[0.5], colors=["#1a1a1a"], linewidths=1.6)
+    if np.any(phi_v < 0.5) and np.any(phi_v > 0.5):
+        ax.contour(x_v, z_v, phi_v, levels=[0.5], colors=["#1a1a1a"], linewidths=1.6)
     if T_vis.count() > 0 and float(T_vis.max()) >= t_liq:
-        ax.contour(x, z, T_vis, levels=[t_liq], colors=["#00e5ff"], linewidths=1.4)
+        ax.contour(x_v, z_v, T_vis, levels=[t_liq], colors=["#00e5ff"], linewidths=1.4)
     if T_vis.count() > 0 and float(T_vis.max()) >= t_boil:
-        ax.contour(x, z, T_vis, levels=[t_boil], colors=["#ffee58"], linewidths=1.1, linestyles="--")
+        ax.contour(x_v, z_v, T_vis, levels=[t_boil], colors=["#ffee58"], linewidths=1.1, linestyles="--")
 
     # Publication-grade uniform-length velocity arrows colored by |u| [m/s]
     u = data["fields"].get("velocity_m_s")
@@ -231,7 +290,7 @@ def _plot_xz(ax, data: dict, m: dict, t_liq: float, t_boil: float, title: str, s
     return im, q
 
 
-def _plot_yz(ax, data: dict, m: dict, t_liq: float, t_boil: float, half_y: bool, title: str):
+def _plot_yz(ax, data: dict, m: dict, t_liq: float, t_boil: float, half_y: bool, title: str, smooth_iso: bool = True):
     dx, dy, dz = data["spacing"] * 1e6
     ny, nz = data["ny"], data["nz"]
     ix = m["deep_ix"]
@@ -248,16 +307,21 @@ def _plot_yz(ax, data: dict, m: dict, t_liq: float, t_boil: float, half_y: bool,
         y = (np.arange(ny) + 0.5 - 0.5 * ny) * dy
         phi, T = phi_h, T_h
 
-    T_vis = np.ma.masked_where(phi < 0.5, T)
+    if smooth_iso:
+        y_v, z_v, phi_v, T_p = _upsample_2d(y, z, phi, T, factor=4, phi_sigma_cells=0.55)
+    else:
+        y_v, z_v, phi_v, T_p = y, z, phi, T
+
+    T_vis = np.ma.masked_where(phi_v < 0.5, T_p)
     ax.set_facecolor("#e8ecf0")
-    im_yz = ax.pcolormesh(y, z, T_vis, cmap="inferno", vmin=300, vmax=max(3800, min(4500, m["T_max_K"])), shading="auto")
+    im_yz = ax.pcolormesh(y_v, z_v, T_vis, cmap="inferno", vmin=300, vmax=max(3800, min(4500, m["T_max_K"])), shading="auto")
     ax.axhline(0.0, color="#666666", lw=0.7, ls=":")
-    if np.any(phi < 0.5) and np.any(phi > 0.5):
-        ax.contour(y, z, phi, levels=[0.5], colors=["#1a1a1a"], linewidths=1.6)
+    if np.any(phi_v < 0.5) and np.any(phi_v > 0.5):
+        ax.contour(y_v, z_v, phi_v, levels=[0.5], colors=["#1a1a1a"], linewidths=1.6)
     if T_vis.count() > 0 and float(T_vis.max()) >= t_liq:
-        ax.contour(y, z, T_vis, levels=[t_liq], colors=["#00e5ff"], linewidths=1.4)
+        ax.contour(y_v, z_v, T_vis, levels=[t_liq], colors=["#00e5ff"], linewidths=1.4)
     if T_vis.count() > 0 and float(T_vis.max()) >= t_boil:
-        ax.contour(y, z, T_vis, levels=[t_boil], colors=["#ffee58"], linewidths=1.1, linestyles="--")
+        ax.contour(y_v, z_v, T_vis, levels=[t_boil], colors=["#ffee58"], linewidths=1.1, linestyles="--")
 
     ax.set_aspect("equal")
     ax.set_xlabel("y [µm]")
@@ -267,7 +331,7 @@ def _plot_yz(ax, data: dict, m: dict, t_liq: float, t_boil: float, half_y: bool,
     return im_yz
 
 
-def _plot_xy_top(ax, data: dict, m: dict, t_liq: float, half_y: bool):
+def _plot_xy_top(ax, data: dict, m: dict, t_liq: float, half_y: bool, smooth_iso: bool = True):
     dx, dy, dz = data["spacing"] * 1e6
     nx, ny, nz = data["nx"], data["ny"], data["nz"]
     x = (np.arange(nx) + 0.5) * dx
@@ -288,18 +352,23 @@ def _plot_xy_top(ax, data: dict, m: dict, t_liq: float, half_y: bool):
         y = (np.arange(ny) + 0.5 - 0.5 * ny) * dy
         T_top, dep = T_top_h, dep_h
 
-    ax.pcolormesh(x, y, T_top, cmap="inferno", vmin=300, vmax=max(3800, min(4500, m["T_max_K"])), shading="auto")
-    if float(T_top.max()) >= t_liq:
-        ax.contour(x, y, T_top, levels=[t_liq], colors=["#00e5ff"], linewidths=1.4)
-    if float(dep.max()) >= 5.0:
-        ax.contour(x, y, dep, levels=[5.0, 20.0, 40.0], colors=["white"], linewidths=1.1, linestyles="--")
+    if smooth_iso:
+        x_v, y_v, dep_v, T_v = _upsample_2d(x, y, dep, T_top, factor=4, phi_sigma_cells=0.55)
+    else:
+        x_v, y_v, dep_v, T_v = x, y, dep, T_top
+
+    ax.pcolormesh(x_v, y_v, T_v, cmap="inferno", vmin=300, vmax=max(3800, min(4500, m["T_max_K"])), shading="auto")
+    if float(T_v.max()) >= t_liq:
+        ax.contour(x_v, y_v, T_v, levels=[t_liq], colors=["#00e5ff"], linewidths=1.4)
+    if float(dep_v.max()) >= 5.0:
+        ax.contour(x_v, y_v, dep_v, levels=[5.0, 20.0, 40.0], colors=["white"], linewidths=1.1, linestyles="--")
     ax.set_aspect("equal")
     ax.set_xlabel("x [µm]")
     ax.set_ylabel("y [µm]")
     ax.set_title(f"Top-down projection (cyan=T_liq, white dashed=KH 5/20/40 µm)", fontsize=9.5)
 
 
-def plot_single(vtk_path: Path, out_png: Path, t_liq: float, t_boil: float, half_y: bool, keep_1cell: bool = False) -> None:
+def plot_single(vtk_path: Path, out_png: Path, t_liq: float, t_boil: float, half_y: bool, keep_1cell: bool = False, smooth_iso: bool = True) -> None:
     data = read_lpbf_vtk(vtk_path)
     if not keep_1cell:
         data["fields"]["phi"] = _filter_isolated_1cell(data["fields"]["phi"])
@@ -310,10 +379,10 @@ def plot_single(vtk_path: Path, out_png: Path, t_liq: float, t_boil: float, half
     ax_yz = fig.add_subplot(gs[0, 1])
     ax_xy = fig.add_subplot(gs[1, :])
 
-    im_xz, q_xz = _plot_xz(ax_xz, data, m, t_liq, t_boil, f"Longitudinal X-Z (y=0) | {vtk_path.name}", show_cb=True)
-    im_yz = _plot_yz(ax_yz, data, m, t_liq, t_boil, half_y, "Transverse Y-Z")
+    im_xz, q_xz = _plot_xz(ax_xz, data, m, t_liq, t_boil, f"Longitudinal X-Z (y=0) | {vtk_path.name}", show_cb=True, smooth_iso=smooth_iso)
+    im_yz = _plot_yz(ax_yz, data, m, t_liq, t_boil, half_y, "Transverse Y-Z", smooth_iso=smooth_iso)
     plt.colorbar(im_yz, ax=ax_yz, fraction=0.046, pad=0.03, label="T [K]")
-    _plot_xy_top(ax_xy, data, m, t_liq, half_y)
+    _plot_xy_top(ax_xy, data, m, t_liq, half_y, smooth_iso=smooth_iso)
 
     fig.suptitle(f"Melt Pool & Keyhole Morphology — {vtk_path.name}", fontsize=12, fontweight="bold")
     fig.savefig(out_png, bbox_inches="tight")
@@ -321,7 +390,7 @@ def plot_single(vtk_path: Path, out_png: Path, t_liq: float, t_boil: float, half
     print(f"Saved {out_png} | KH={m['kh_depth_um']:.1f} um, D={m['melt_depth_um']:.1f} um, W={m['melt_width_um']:.1f} um, Tmax={m['T_max_K']:.0f} K")
 
 
-def plot_strip(vtk_dir: Path, out_png: Path, n_frames: int, t_liq: float, t_boil: float, half_y: bool, keep_1cell: bool = False) -> None:
+def plot_strip(vtk_dir: Path, out_png: Path, n_frames: int, t_liq: float, t_boil: float, half_y: bool, keep_1cell: bool = False, smooth_iso: bool = True) -> None:
     vtks = sorted(vtk_dir.rglob("*.vtk"))
     if not vtks:
         raise FileNotFoundError(f"No .vtk files found under {vtk_dir}")
@@ -339,8 +408,8 @@ def plot_strip(vtk_dir: Path, out_png: Path, n_frames: int, t_liq: float, t_boil
         if not keep_1cell:
             data["fields"]["phi"] = _filter_isolated_1cell(data["fields"]["phi"])
         m = _metrics(data, t_liq=t_liq, half_y=half_y)
-        im_r, q_r = _plot_xz(axes[r, 0], data, m, t_liq, t_boil, f"X-Z | {vp.name}", show_cb=False)
-        _plot_yz(axes[r, 1], data, m, t_liq, t_boil, half_y, "Y-Z")
+        im_r, q_r = _plot_xz(axes[r, 0], data, m, t_liq, t_boil, f"X-Z | {vp.name}", show_cb=False, smooth_iso=smooth_iso)
+        _plot_yz(axes[r, 1], data, m, t_liq, t_boil, half_y, "Y-Z", smooth_iso=smooth_iso)
         if im_ref is None:
             im_ref = im_r
         if q_ref is None and q_r is not None:
@@ -375,13 +444,15 @@ def main() -> None:
     ap.add_argument("--t-boil", type=float, default=3560.0, help="Boiling temperature contour [K]")
     ap.add_argument("--full-y", action="store_true", help="Disable half-y mirror (for full-domain runs)")
     ap.add_argument("--keep-1cell", action="store_true", help="Keep isolated 1-cell VOF debris instead of filtering")
+    ap.add_argument("--raw-iso", action="store_true", help="Disable 4x sub-grid isosurface interpolation (plot raw cells)")
     args = ap.parse_args()
 
     half_y = not args.full_y
+    smooth_iso = not args.raw_iso
     if args.input.is_dir():
-        plot_strip(args.input, args.output, args.n_frames, args.t_liq, args.t_boil, half_y, keep_1cell=args.keep_1cell)
+        plot_strip(args.input, args.output, args.n_frames, args.t_liq, args.t_boil, half_y, keep_1cell=args.keep_1cell, smooth_iso=smooth_iso)
     else:
-        plot_single(args.input, args.output, args.t_liq, args.t_boil, half_y, keep_1cell=args.keep_1cell)
+        plot_single(args.input, args.output, args.t_liq, args.t_boil, half_y, keep_1cell=args.keep_1cell, smooth_iso=smooth_iso)
 
 
 if __name__ == "__main__":

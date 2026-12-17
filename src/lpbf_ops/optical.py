@@ -65,4 +65,21 @@ def read_temp_optics_config() -> dict:
         "k_hot": float(os.environ.get("LPBF_OPT_K_HOT", "3.0")),
         "plume_atten": max(0.0, float(os.environ.get("LPBF_PLUME_ATTEN_M", "0.0"))),
         "plume_t_min": float(os.environ.get("LPBF_PLUME_T_MIN", "2200.0")),
+        "plume_pevap_lo": max(0.0, float(os.environ.get("LPBF_PLUME_PEVAP_LO", "0.0"))),
+        "plume_pevap_hi": max(0.0, float(os.environ.get("LPBF_PLUME_PEVAP_HI", "0.0"))),
     }
+
+
+def compute_plume_gate(p_evap_w: float, p_lo: float, p_hi: float) -> float:
+    """C^1 smoothstep gate for vapor-plume attenuation based on evaporative power [W].
+
+    Disabled (returns 1.0) when p_hi <= p_lo or p_hi <= 0 so legacy configs are unchanged.
+    """
+    if p_hi <= 0.0 or p_hi <= p_lo:
+        return 1.0
+    u = (float(p_evap_w) - float(p_lo)) / (float(p_hi) - float(p_lo))
+    if u <= 0.0:
+        return 0.0
+    if u >= 1.0:
+        return 1.0
+    return u * u * (3.0 - 2.0 * u)
