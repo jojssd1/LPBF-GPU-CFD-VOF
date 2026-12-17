@@ -31,11 +31,15 @@ export LPBF_PLUME_ATTEN_M=0.0
 export LPBF_RAY_SMOOTH_PASSES=1
 export LPBF_POWDER_FREEZE_MODE=1
 export LPBF_NO_SUBSTRATE_REFILL=1
+# Production Golden Parameters (verified 2026-12-17)
+export LPBF_ADVECT_RHO_GATE=1
+export LPBF_GFM_LOWPHI_GATE=1
+export LPBF_MUSHY_C=1e9
 
 OUTDIR="runs/flow3d_tc4_s3_6um"
 mkdir -p "$OUTDIR/vtk"
 
-echo "=== FLOW-3D AM 2025R1 S-Track 3-Track TC4 Benchmark (dx=6 um, 3.8 ms) ==="
+echo "=== FLOW-3D AM 2025R1 S-Track 3-Track TC4 Benchmark (dx=6 um, 3.8 ms, Golden Params) ==="
 nvidia-smi -L || true
 
 # Run 0 -> 3800 us (0-1991.22 us 3-track S-scan + 1991.22-3800 us cooling past FLOW-3D 3.43 ms full solidification)
@@ -50,7 +54,7 @@ python -u run_coupled_case.py \
   --laser-mode raytrace --rays-per-axis 24 --max-bounces 16 --raytrace-ell-um 2.0 \
   --capillary gfm --capillary-theta 0.25 --no-recoil-in-gfm \
   --projection warp --precond mg --mg-precision fp64 --warp-precision fp64 \
-  --projection-rtol 1e-12 --graph-block 4 --viscous-rtol 1e-7 \
+  --projection-rtol 1e-11 --graph-block 4 --viscous-rtol 1e-7 \
   --warp-fields --gpu-resident \
   --bottom-T 300.0 \
   --adaptive-dt --target-time-us 3800.0 --dt 1.2e-7 --dt-min 2.0e-8 --dt-max 2.5e-7 --cfl-target 0.35 \

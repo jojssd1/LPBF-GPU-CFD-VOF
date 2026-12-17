@@ -56,14 +56,13 @@ def setup_scene(src, view):
 
     ColorBy(disp, ("POINTS", "temperature_K"))
     lut = GetColorTransferFunction("temperature_K")
-    try:
-        lut.ApplyPreset("Black-Body Radiation", True)
-    except Exception:
+    for _preset in ("Turbo", "Rainbow Uniform", "Rainbow Desaturated", "Jet"):
         try:
-            lut.ApplyPreset("Inferno (matplotlib)", True)
+            if lut.ApplyPreset(_preset, True):
+                break
         except Exception:
             pass
-    lut.RescaleTransferFunction(300.0, 4000.0)
+    lut.RescaleTransferFunction(300.0, 3800.0)
 
     sb = GetScalarBar(lut, view)
     sb.Title = "Temperature [K]"
