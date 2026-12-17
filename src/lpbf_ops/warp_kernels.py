@@ -343,6 +343,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
         first_bounce_out: wp.array(dtype=ft),
         multi_bounce_out: wp.array(dtype=ft),
         escaped_out: wp.array(dtype=ft),
+        plume_escape_out: wp.array(dtype=ft),
         bounces_out: wp.array(dtype=int),
         dx: ft,
         dy: ft,
@@ -387,6 +388,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
         p_first = ft(0.0)
         p_multi = ft(0.0)
         p_plume_carry = ft(0.0)
+        p_plume_esc = ft(0.0)
         prev_phi = ft(0.0)
         escaped_flag = int(0)
         has_last_hit = int(0)
@@ -431,6 +433,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
 
             if hit == 0:
                 escaped_flag = int(1)
+                p_plume_esc = p_plume_esc + p_plume_carry
                 p_rem = p_rem + p_plume_carry
                 p_plume_carry = ft(0.0)
                 break
@@ -536,6 +539,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
         first_bounce_out[tid] = p_first
         multi_bounce_out[tid] = p_multi
         escaped_out[tid] = p_rem
+        plume_escape_out[tid] = p_plume_esc
         bounces_out[tid] = bounce
 
     @wp.kernel
@@ -743,11 +747,13 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
         fb: wp.array(dtype=ft),
         mb: wp.array(dtype=ft),
         esc: wp.array(dtype=ft),
+        pesc: wp.array(dtype=ft),
         bnc: wp.array(dtype=int),
         pow_arr: wp.array(dtype=ft),
         r_fb: wp.array(dtype=wp.float64),
         r_mb: wp.array(dtype=wp.float64),
         r_esc: wp.array(dtype=wp.float64),
+        r_pesc: wp.array(dtype=wp.float64),
         r_wb: wp.array(dtype=wp.float64),
         r_maxb: wp.array(dtype=int),
         n_rays: int,
@@ -757,6 +763,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
         s_fb = wp.float64(0.0)
         s_mb = wp.float64(0.0)
         s_esc = wp.float64(0.0)
+        s_pesc = wp.float64(0.0)
         s_wb = wp.float64(0.0)
         m_b = int(0)
         idx = tid
@@ -764,6 +771,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
             s_fb += wp.float64(fb[idx])
             s_mb += wp.float64(mb[idx])
             s_esc += wp.float64(esc[idx])
+            s_pesc += wp.float64(pesc[idx])
             bi = bnc[idx]
             s_wb += wp.float64(bi) * wp.float64(pow_arr[idx])
             if bi > m_b:
@@ -772,6 +780,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
         r_fb[tid] = s_fb
         r_mb[tid] = s_mb
         r_esc[tid] = s_esc
+        r_pesc[tid] = s_pesc
         r_wb[tid] = s_wb
         r_maxb[tid] = m_b
 
@@ -781,6 +790,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
         r_fb: wp.array(dtype=wp.float64),
         r_mb: wp.array(dtype=wp.float64),
         r_esc: wp.array(dtype=wp.float64),
+        r_pesc: wp.array(dtype=wp.float64),
         r_wb: wp.array(dtype=wp.float64),
         r_maxb: wp.array(dtype=int),
         out_sc: wp.array(dtype=wp.float64),
@@ -791,6 +801,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
             s_fb = wp.float64(0.0)
             s_mb = wp.float64(0.0)
             s_esc = wp.float64(0.0)
+            s_pesc = wp.float64(0.0)
             s_wb = wp.float64(0.0)
             m_b = int(0)
             for i in range(n_red):
@@ -798,6 +809,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                 s_fb += r_fb[i]
                 s_mb += r_mb[i]
                 s_esc += r_esc[i]
+                s_pesc += r_pesc[i]
                 s_wb += r_wb[i]
                 if r_maxb[i] > m_b:
                     m_b = r_maxb[i]
@@ -807,6 +819,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
             out_sc[3] = s_esc
             out_sc[4] = s_wb
             out_sc[5] = wp.float64(m_b)
+            out_sc[6] = s_pesc
 
     bundle = {
         "ft": ft,
@@ -1096,6 +1109,7 @@ def trace_keyhole_rays_warp_or_cpu(
             "fb": wp.zeros(n_rays, dtype=ft, device=dev),
             "mb": wp.zeros(n_rays, dtype=ft, device=dev),
             "esc": wp.zeros(n_rays, dtype=ft, device=dev),
+            "pesc": wp.zeros(n_rays, dtype=ft, device=dev),
             "bnc": wp.zeros(n_rays, dtype=int, device=dev),
         }
         trace_keyhole_rays_warp_or_cpu._ray_cache[rkey] = rbuf
@@ -1106,6 +1120,7 @@ def trace_keyhole_rays_warp_or_cpu(
     fb_wp = rbuf["fb"]
     mb_wp = rbuf["mb"]
     esc_wp = rbuf["esc"]
+    pesc_wp = rbuf["pesc"]
     bnc_wp = rbuf["bnc"]
     wp.copy(orig_wp, wp.from_numpy(np.ascontiguousarray(origins, dtype=np_dt), dtype=vt, device="cpu"))
     wp.copy(dirs_wp, wp.from_numpy(np.ascontiguousarray(dirs, dtype=np_dt), dtype=vt, device="cpu"))
@@ -1126,7 +1141,7 @@ def trace_keyhole_rays_warp_or_cpu(
         dim=n_rays,
         inputs=[
             orig_wp, dirs_wp, pow_wp, phi_wp, fl_wp, nrm_wp, p_out_wp,
-            fb_wp, mb_wp, esc_wp, bnc_wp,
+            fb_wp, mb_wp, esc_wp, pesc_wp, bnc_wp,
             ft(dx), ft(dy), ft(dz), int(nx), int(ny), int(nz),
             ft(params.iso_phi), ft(params.n_refract), ft(params.k_extinct),
             ft(k_solid_value),
@@ -1146,6 +1161,7 @@ def trace_keyhole_rays_warp_or_cpu(
     p_first = float(fb_wp.numpy().astype(np.float64).sum())
     p_multi = float(mb_wp.numpy().astype(np.float64).sum())
     p_esc = float(esc_wp.numpy().astype(np.float64).sum())
+    p_pesc = float(pesc_wp.numpy().astype(np.float64).sum())
     bounces = bnc_wp.numpy()
     p_abs = float(power_cell.sum())
     mean_bounces = float((bounces * powers).sum() / max(p_in, 1e-30))
@@ -1156,9 +1172,12 @@ def trace_keyhole_rays_warp_or_cpu(
         "first_bounce_power_W": p_first,
         "multi_bounce_power_W": p_multi,
         "escaped_power_W": p_esc,
+        "plume_escape_power_W": p_pesc,
         "energy_balance_error_W": abs(p_in - (p_abs + p_esc)),
         "effective_absorptivity": p_abs / max(p_in, 1e-30),
         "first_bounce_absorptivity": p_first / max(p_in, 1e-30),
+        "multi_bounce_absorptivity": p_multi / max(p_in, 1e-30),
+        "apparent_absorptivity": (p_abs + p_pesc) / max(p_in, 1e-30),
         "mean_bounces": mean_bounces,
         "max_bounces_observed": int(bounces.max()) if bounces.size else 0,
         "n_rays": n_rays,
@@ -1243,9 +1262,10 @@ def trace_keyhole_rays_device(
         gbuf["r_fb"] = wp.zeros(n_red, dtype=wp.float64, device=dev)
         gbuf["r_mb"] = wp.zeros(n_red, dtype=wp.float64, device=dev)
         gbuf["r_esc"] = wp.zeros(n_red, dtype=wp.float64, device=dev)
+        gbuf["r_pesc"] = wp.zeros(n_red, dtype=wp.float64, device=dev)
         gbuf["r_wb"] = wp.zeros(n_red, dtype=wp.float64, device=dev)
         gbuf["r_maxb"] = wp.zeros(n_red, dtype=int, device=dev)
-        gbuf["sc"] = wp.zeros(6, dtype=wp.float64, device=dev)
+        gbuf["sc"] = wp.zeros(7, dtype=wp.float64, device=dev)
 
     phi_wp = gbuf["phi"]
     fl_wp = gbuf["fl"]
@@ -1283,6 +1303,7 @@ def trace_keyhole_rays_device(
             "fb": wp.zeros(n_rays, dtype=ft, device=dev),
             "mb": wp.zeros(n_rays, dtype=ft, device=dev),
             "esc": wp.zeros(n_rays, dtype=ft, device=dev),
+            "pesc": wp.zeros(n_rays, dtype=ft, device=dev),
             "bnc": wp.zeros(n_rays, dtype=int, device=dev),
         }
         trace_keyhole_rays_warp_or_cpu._ray_cache[rkey] = rbuf
@@ -1305,7 +1326,7 @@ def trace_keyhole_rays_device(
         dim=n_rays,
         inputs=[
             rbuf["orig"], rbuf["dirs"], rbuf["pow"], phi_wp, fl_wp, nrm_wp, p_out_wp,
-            rbuf["fb"], rbuf["mb"], rbuf["esc"], rbuf["bnc"],
+            rbuf["fb"], rbuf["mb"], rbuf["esc"], rbuf["pesc"], rbuf["bnc"],
             ft(dx), ft(dy), ft(dz), int(nx), int(ny), int(nz),
             ft(params.iso_phi), ft(params.n_refract), ft(params.k_extinct),
             ft(k_solid_value),
@@ -1332,8 +1353,8 @@ def trace_keyhole_rays_device(
         k["ray_reduce_p1"],
         dim=n_red,
         inputs=[
-            rbuf["fb"], rbuf["mb"], rbuf["esc"], rbuf["bnc"], rbuf["pow"],
-            gbuf["r_fb"], gbuf["r_mb"], gbuf["r_esc"], gbuf["r_wb"], gbuf["r_maxb"],
+            rbuf["fb"], rbuf["mb"], rbuf["esc"], rbuf["pesc"], rbuf["bnc"], rbuf["pow"],
+            gbuf["r_fb"], gbuf["r_mb"], gbuf["r_esc"], gbuf["r_pesc"], gbuf["r_wb"], gbuf["r_maxb"],
             n_rays, n_red,
         ],
         device=dev,
@@ -1342,7 +1363,7 @@ def trace_keyhole_rays_device(
         k["ray_cell_reduce_p2"],
         dim=1,
         inputs=[
-            gbuf["r_abs"], gbuf["r_fb"], gbuf["r_mb"], gbuf["r_esc"], gbuf["r_wb"], gbuf["r_maxb"],
+            gbuf["r_abs"], gbuf["r_fb"], gbuf["r_mb"], gbuf["r_esc"], gbuf["r_pesc"], gbuf["r_wb"], gbuf["r_maxb"],
             gbuf["sc"], n_red,
         ],
         device=dev,
@@ -1354,15 +1375,19 @@ def trace_keyhole_rays_device(
     p_esc = float(sc[3])
     mean_bounces = float(sc[4]) / max(p_in, 1e-30)
     max_bounces = int(round(float(sc[5])))
+    p_pesc = float(sc[6])
     return {
         "incident_power_W": float(p_in),
         "absorbed_power_W": p_abs,
         "first_bounce_power_W": p_first,
         "multi_bounce_power_W": p_multi,
         "escaped_power_W": p_esc,
+        "plume_escape_power_W": p_pesc,
         "energy_balance_error_W": abs(p_in - (p_abs + p_esc)),
         "effective_absorptivity": p_abs / max(p_in, 1e-30),
         "first_bounce_absorptivity": p_first / max(p_in, 1e-30),
+        "multi_bounce_absorptivity": p_multi / max(p_in, 1e-30),
+        "apparent_absorptivity": (p_abs + p_pesc) / max(p_in, 1e-30),
         "mean_bounces": mean_bounces,
         "max_bounces_observed": max_bounces,
         "n_rays": n_rays,

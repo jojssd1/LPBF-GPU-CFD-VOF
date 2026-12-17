@@ -294,8 +294,11 @@ def trace_keyhole_rays(phi: np.ndarray, dx: float, dy: float, dz: float,
             "first_bounce_power_W": 0.0,
             "multi_bounce_power_W": 0.0,
             "escaped_power_W": 0.0,
+            "plume_escape_power_W": 0.0,
             "effective_absorptivity": 0.0,
             "first_bounce_absorptivity": 0.0,
+            "multi_bounce_absorptivity": 0.0,
+            "apparent_absorptivity": 0.0,
             "mean_bounces": 0.0,
             "max_bounces_observed": 0,
         }
@@ -303,6 +306,7 @@ def trace_keyhole_rays(phi: np.ndarray, dx: float, dy: float, dz: float,
     first_bounce_W = 0.0
     multi_bounce_W = 0.0
     escaped_W = 0.0
+    plume_escape_W = 0.0
     weighted_bounces = 0.0
     max_bounces_obs = 0
 
@@ -364,6 +368,7 @@ def trace_keyhole_rays(phi: np.ndarray, dx: float, dy: float, dz: float,
                 pos = pos + step_ds * d
 
             if not hit:
+                plume_escape_W += p_plume_carry
                 escaped_W += p_rem + p_plume_carry
                 p_plume_carry = 0.0
                 break
@@ -482,9 +487,12 @@ def trace_keyhole_rays(phi: np.ndarray, dx: float, dy: float, dz: float,
         "first_bounce_power_W": float(first_bounce_W),
         "multi_bounce_power_W": float(multi_bounce_W),
         "escaped_power_W": float(escaped_W),
+        "plume_escape_power_W": float(plume_escape_W),
         "energy_balance_error_W": float(abs(incident_power - (absorbed_total + escaped_W))),
         "effective_absorptivity": float(absorbed_total / max(incident_power, 1e-30)),
         "first_bounce_absorptivity": float(first_bounce_W / max(incident_power, 1e-30)),
+        "multi_bounce_absorptivity": float(multi_bounce_W / max(incident_power, 1e-30)),
+        "apparent_absorptivity": float((absorbed_total + plume_escape_W) / max(incident_power, 1e-30)),
         "fresnel_normal_reference": float(fresnel_normal(params.n_refract, params.k_extinct)),
         "mean_bounces": float(weighted_bounces / max(incident_power, 1e-30)),
         "max_bounces_observed": int(max_bounces_obs),
