@@ -312,6 +312,8 @@ def main() -> int:
                     help="Optional 3D spherical powder bed JSON to rasterize above substrate n_metal")
     ap.add_argument("--scan-path-json", default=None,
                     help="Optional piecewise-linear multi-track laser scan path JSON (overrides linear bx/by/P)")
+    ap.add_argument("--no-freeze-solid", action="store_true",
+                    help="Disable artificial solid-column VOF rollback (essential for mass/energy conservation on powder beds)")
     args = ap.parse_args()
 
     cfg_data = json.loads(Path(args.config).read_text(encoding="utf-8-sig"))
@@ -385,7 +387,13 @@ def main() -> int:
         symmetry=((1, -1) if args.half_y else None),
         n_metal_layers=n_metal,
         pin_solid_substrate=True,
-        freeze_solid_surface=True,
+        freeze_solid_surface=(
+            False if (
+                args.no_freeze_solid
+                or os.environ.get("LPBF_FREEZE_SOLID_SURFACE", "").strip() == "0"
+                or (args.powder_json is not None and os.environ.get("LPBF_FREEZE_SOLID_SURFACE", "").strip() != "1")
+            ) else True
+        ),
     )
     if args.physics_from_config:
         flow_kwargs.update(sigma=sigma_cfg, mu_liquid=mu_cfg, laser_eta=eta_cfg)
@@ -689,6 +697,7 @@ def main() -> int:
                 "t_step_s": diag["timings_s"]["total"],
                 "div_linf": diag["div_linf"],
                 "dV_V": diag["vof_adv_relative_drift"],
+                "dV_V_net": diag.get("vof_net_relative_drift", diag["vof_adv_relative_drift"]),
                 "CFL_adv": cfl_now,
                 "CFL_vof_max": diag["vof_courant_max"],
                 "clear_x_max_um": clearance["x_max"],
