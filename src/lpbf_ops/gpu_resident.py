@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 
 from .faces import FaceMesh
+from .void_mode import check_void_options, void_baseline, void_mode, void_threshold
 from .forces_warp import (
     WARP_AVAILABLE as FORCES_WARP_AVAILABLE,
     curvature_device,
@@ -66,6 +67,7 @@ if WARP_AVAILABLE:
         T_liq: wp.float64,
         do_sigma_T: int,
         do_cap_fl_gate: int,
+        single_phase: int,
         nx: int,
         ny: int,
         nz: int,
@@ -88,7 +90,7 @@ if WARP_AVAILABLE:
             k = rem - j * nz
             sx = ny * nz
             fl_cap = wp.float64(0.0)
-            if phi_arr[idx] >= wp.float64(0.5):
+            if single_phase != 0 or phi_arr[idx] >= wp.float64(0.5):
                 fl_cap = fl_arr[idx]
             else:
                 if i > 0:
@@ -239,6 +241,9 @@ if WARP_AVAILABLE:
         has_extra: int,
         has_rec_lit: int,
         no_rf_gate: int,
+        gas_harm: int,
+        single_void: int,
+        void_thr: wp.float64,
         n_faces: int,
     ):
         f = wp.tid()
@@ -246,14 +251,35 @@ if WARP_AVAILABLE:
             return
         il = left[f]
         ir = right[f]
-        ph = wp.float64(0.5) * (phi_arr[il] + phi_arr[ir])
-        rf = rho_g + (rho_l - rho_g) * ph
+        pl = phi_arr[il]
+        pr = phi_arr[ir]
+        ph = wp.float64(0.5) * (pl + pr)
+        if single_void != 0:
+            if pl < void_thr:
+                if pr < void_thr:
+                    rho_f[f] = rho_l
+                    drag_f[f] = wp.float64(0.0)
+                    extra_f[f] = wp.float64(0.0)
+                    u_f[f] = wp.float64(0.0)
+                    return
+            rf = rho_l
+        else:
+            rf = rho_g + (rho_l - rho_g) * ph
         rho_f[f] = rf
-        drag_f[f] = wp.float64(0.5) * (beta_cell[il] + beta_cell[ir])
+        bl = beta_cell[il]
+        br = beta_cell[ir]
+        if gas_harm != 0 and wp.max(pl, pr) < wp.float64(0.5):
+            bsum = bl + br
+            if bsum > wp.float64(1e-30):
+                drag_f[f] = wp.float64(2.0) * bl * br / bsum
+            else:
+                drag_f[f] = wp.float64(0.0)
+        else:
+            drag_f[f] = wp.float64(0.5) * (bl + br)
 
         ex = wp.float64(0.0)
         if has_extra != 0:
-            if ph >= wp.float64(1.0) / wp.float64(20.0):
+            if single_void != 0 or ph >= void_thr:
                 if no_rf_gate == 1:
                     ex = extra_f[f]
                 else:
@@ -263,6 +289,86 @@ if WARP_AVAILABLE:
         extra_f[f] = ex
         if has_extra != 0 or has_rec_lit != 0:
             u_f[f] = u_f[f] + dt * ex / rf
+
+    @wp.kernel
+    def _void_cell_velocity(phi: wp.array(dtype=wp.float64), ux: wp.array(dtype=wp.float64),
+                            uy: wp.array(dtype=wp.float64), uz: wp.array(dtype=wp.float64),
+                            vel: wp.array(dtype=wp.vec3d), ny: int, nz: int, threshold: wp.float64):
+        # Seed from MAC at startup. Thereafter only the pressure domain
+        # refreshes its velocity. Detached traces carry their own momentum.
+        q = wp.tid()
+        if phi[q] >= threshold:
+            y = q + (q/(ny*nz))*nz
+            z = q + q/nz
+            vel[q] = wp.vec3d(ux[q]+ux[q+ny*nz], uy[y]+uy[y+nz], uz[z]+uz[z+1])*wp.float64(0.5)
+
+    @wp.kernel
+    def _void_transport_faces(phi: wp.array(dtype=wp.float64), vel: wp.array(dtype=wp.vec3d),
+                              ux: wp.array(dtype=wp.float64), uy: wp.array(dtype=wp.float64),
+                              uz: wp.array(dtype=wp.float64), nx: int, ny: int, nz: int,
+                              threshold: wp.float64):
+        # Touch only faces excluded from projection. Interior faces owned
+        # by the lower cell, no change to solid constraints or domain walls.
+        q = wp.tid()
+        if phi[q] >= threshold:
+            return
+        for axis in range(3):
+            stride = int(1)
+            size = nz
+            face = q + q/nz + 1
+            if axis == 0:
+                stride = ny*nz
+                size = nx
+                face = q + stride
+            elif axis == 1:
+                stride = nz
+                size = ny
+                face = q + (q/(ny*nz)+1)*nz
+            if (q/stride)%size + 1 < size:
+                r = q+stride
+                if phi[r] < threshold and phi[q]+phi[r] > wp.float64(0.0):
+                    u = (phi[q]*vel[q][axis]+phi[r]*vel[r][axis])/(phi[q]+phi[r])
+                    if axis == 0:
+                        ux[face] = u
+                    elif axis == 1:
+                        uy[face] = u
+                    else:
+                        uz[face] = u
+
+    @wp.kernel
+    def _void_carry_velocity(phi: wp.array(dtype=wp.float64), vel: wp.array(dtype=wp.vec3d),
+                             dest: wp.array(dtype=wp.vec3d), fx: wp.array(dtype=wp.float64),
+                             fy: wp.array(dtype=wp.float64), fz: wp.array(dtype=wp.float64),
+                             ny: int, nz: int):
+        # Use actual signed VOF fluxes for the incoming momentum. Any
+        # retained volume keeps its velocity. No mass or heat correction.
+        q = wp.tid()
+        inc = wp.float64(0.0)
+        mom = wp.vec3d(wp.float64(0.0))
+        if phi[q] > wp.float64(0.0):
+            for axis in range(3):
+                stride = int(1)
+                y = q + (q/(ny*nz))*nz
+                z = q + q/nz
+                lo = fz[z]
+                hi = -fz[z+1]
+                if axis == 0:
+                    stride = ny*nz
+                    lo = fx[q]
+                    hi = -fx[q+stride]
+                elif axis == 1:
+                    stride = nz
+                    lo = fy[y]
+                    hi = -fy[y+nz]
+                if lo > wp.float64(0.0):
+                    inc += lo
+                    mom += vel[q-stride]*lo
+                if hi > wp.float64(0.0):
+                    inc += hi
+                    mom += vel[q+stride]*hi
+            rem = wp.max(wp.float64(0.0), phi[q]-inc)
+            mom = (mom + vel[q]*rem)/(rem+inc)
+        dest[q] = mom
 
     @wp.kernel
     def _pure_gas_u_cap_kernel(
@@ -429,10 +535,29 @@ if WARP_AVAILABLE:
                 phi_arr[idx] = wp.float64(0.0)
 
     @wp.kernel
+    def _block_solid_faces(
+        phi: wp.array(dtype=wp.float64), fl: wp.array(dtype=wp.float64),
+        left: wp.array(dtype=wp.int32), right: wp.array(dtype=wp.int32),
+        blocked: wp.array(dtype=wp.int32), u: wp.array(dtype=wp.float64),
+        nz: int, layers: int, threshold: wp.float64,
+    ):
+        # One shared no-penetration constraint for both neighbours. Cold gas
+        # never turns into metal. Exclude the same faces from the Poisson solve.
+        f = wp.tid()
+        l = left[f]
+        h = right[f]
+        blocked[f] = 0
+        if ((l % nz < layers and phi[l] >= threshold and fl[l] < wp.float64(0.5))
+                or (h % nz < layers and phi[h] >= threshold and fl[h] < wp.float64(0.5))):
+            blocked[f] = 1
+            u[f] = wp.float64(0.0)
+
+    @wp.kernel
     def _post_thermal_update_kernel(
         T_arr: wp.array(dtype=wp.float64),
         fl_arr: wp.array(dtype=wp.float64),
         T_peak_arr: wp.array(dtype=wp.float64),
+        phi: wp.array(dtype=wp.float64),
         T_sol: wp.float64,
         inv_mushy: wp.float64,
         T_amb: wp.float64,
@@ -452,12 +577,11 @@ if WARP_AVAILABLE:
                 Tv = T_amb
                 T_arr[idx] = Tv
                 fl_arr[idx] = wp.float64(0.0)
-                if Tv > T_peak_arr[idx]:
-                    T_peak_arr[idx] = Tv
+                phi[idx] = wp.float64(0.0)
                 return
         fl_v = wp.clamp((Tv - T_sol) * inv_mushy, wp.float64(0.0), wp.float64(1.0))
         fl_arr[idx] = fl_v
-        if Tv > T_peak_arr[idx]:
+        if phi[idx] > wp.float64(0.5) and Tv > T_peak_arr[idx]:
             T_peak_arr[idx] = Tv
 
     @wp.kernel
@@ -468,7 +592,9 @@ if WARP_AVAILABLE:
         idx = tid
         while idx < n:
             v = wp.abs(arr[idx])
-            if v > mx:
+            if not wp.isfinite(v):
+                mx = wp.float64(1.0e30)
+            elif v > mx:
                 mx = v
             idx += n_red
         p_out[tid] = mx
@@ -530,7 +656,9 @@ if WARP_AVAILABLE:
         idx = tid
         while idx < n_cells:
             tv = T_arr[idx]
-            if tv > tmx:
+            if not wp.isfinite(tv):
+                tmx = wp.float64(1.0e30)
+            elif tv > tmx:
                 tmx = tv
             if tv < tmn:
                 tmn = tv
@@ -573,6 +701,8 @@ if WARP_AVAILABLE:
         kappa_fs: wp.array(dtype=wp.float64),
         kappa_raw: wp.array(dtype=wp.float64),
         T_liq: wp.float64,
+        gas_threshold: wp.float64,
+        metal_only: int,
         nx: int,
         ny: int,
         nz: int,
@@ -614,7 +744,7 @@ if WARP_AVAILABLE:
             krv = wp.abs(kappa_raw[idx])
             if krv > kr_mx:
                 kr_mx = krv
-            if fv > wp.float64(0.5):
+            if fv > wp.float64(0.5) and (metal_only == 0 or pv > wp.float64(0.5)):
                 c_liq += wp.float64(1.0)
             if tv >= T_liq:
                 c_mall += wp.float64(1.0)
@@ -631,7 +761,7 @@ if WARP_AVAILABLE:
                 up_ct += wp.float64(1.0)
                 if umag > up_mx:
                     up_mx = umag
-            if pv < wp.float64(0.1):
+            if pv < gas_threshold:
                 if umag > ug_mx:
                     ug_mx = umag
             idx += n_red
@@ -752,6 +882,11 @@ class GPUResidentState:
         self.nc = int(self.nx * self.ny * self.nz)
         self.open_top_p = (os.environ.get("LPBF_OPEN_TOP_P", "0").strip() == "1")
 
+        self.single_void = void_mode()
+        self.baseline_2280832 = void_baseline()
+        self.void_thr = void_threshold()
+        check_void_options(can_use_gpu_resident(flow_cfg), self.open_top_p,
+                           float(os.getenv("LPBF_VAPOR_COND_TAU_US", "0") or "0") > 0)
         self.phi = phi_w
         self.phi_prev = phi_prev_w
         self.T = T_w
@@ -760,6 +895,12 @@ class GPUResidentState:
         self.ux = ux_w
         self.uy = uy_w
         self.uz = uz_w
+        if self.single_void:
+            self._carry = wp.zeros(self.nc, dtype=wp.vec3d, device=_DEV)
+            self._carry_next = wp.zeros_like(self._carry)
+            self._transport = tuple(wp.zeros_like(u) for u in (ux_w, uy_w, uz_w))
+            wp.launch(_void_cell_velocity, dim=self.nc, inputs=[
+                self.phi, ux_w, uy_w, uz_w, self._carry, self.ny, self.nz, wp.float64(0.0)], device=_DEV)
 
         self.proj, self.mc = get_fused_mg_state(
             mesh, geom,
@@ -774,6 +915,16 @@ class GPUResidentState:
         self.kappa_raw = wp.zeros(self.nc, dtype=wp.float64, device=_DEV)
         self.beta_cell = wp.zeros(self.nc, dtype=wp.float64, device=_DEV)
         self.scale_c = wp.zeros(self.nc, dtype=wp.float64, device=_DEV)
+
+        # Optional Option C: two-species (metal vapor Yv + Argon) closed-cavity condensation
+        self._vapor_cond_tau_s = float(os.environ.get("LPBF_VAPOR_COND_TAU_US", "0").strip() or "0") * 1e-6
+        if self._vapor_cond_tau_s > 0.0:
+            from .vapor_condensation_warp import VaporCondensationState
+            self.vapor_cond = VaporCondensationState(
+                self.nx, self.ny, self.nz, half_y=(flow_cfg.symmetry == (1, -1))
+            )
+        else:
+            self.vapor_cond = None
 
         # Optional tabulated liquid viscosity mu_l(T) nodes in GPU VRAM
         mu_T = getattr(material, "mu_T_nodes", None)
@@ -829,7 +980,7 @@ class GPUResidentState:
         phi_prev_w = wp.from_numpy(phi_arr.copy(), device=_DEV)
         T_w = wp.from_numpy(T_arr.copy(), device=_DEV)
         fl_w = wp.from_numpy(fl_arr, device=_DEV)
-        T_peak_w = wp.from_numpy(T_arr.copy(), device=_DEV)
+        T_peak_w = wp.from_numpy(np.where(phi_arr > 0.5, T_arr, 0.0), device=_DEV)
         ux_w = wp.from_numpy(np.ascontiguousarray(velocity[0], dtype=np.float64).ravel().copy(), device=_DEV)
         uy_w = wp.from_numpy(np.ascontiguousarray(velocity[1], dtype=np.float64).ravel().copy(), device=_DEV)
         uz_w = wp.from_numpy(np.ascontiguousarray(velocity[2], dtype=np.float64).ravel().copy(), device=_DEV)
@@ -858,6 +1009,8 @@ class GPUResidentState:
         wp.launch(_reduce_max_abs_f64_p1, dim=_RED_THREADS, inputs=[a2, self._r2, int(n2), _RED_THREADS], device=_DEV)
         wp.launch(_reduce_sum_3_p2_kernel, dim=1, inputs=[self._r0, self._r1, self._r2, self._sc, 0, _RED_THREADS, 1], device=_DEV)
         sc = self._sc.numpy()
+        if not np.isfinite(sc[:3]).all() or max(sc[:3]) >= 1e30:
+            raise FloatingPointError("Invalid velocity/force during reduction")
         return float(sc[0]), float(sc[1]), float(sc[2])
 
     def _gpu_max_abs_1(self, arr, n: int) -> float:
@@ -869,6 +1022,37 @@ class GPUResidentState:
         wp.launch(_reduce_sum_f64_p1, dim=_RED_THREADS, inputs=[arr, self._r0, int(n), _RED_THREADS], device=_DEV)
         wp.launch(_reduce_sum_3_p2_kernel, dim=1, inputs=[self._r0, self._r0, self._r0, self._sc, 0, _RED_THREADS, 0], device=_DEV)
         return float(self._sc.numpy()[0])
+
+    def _project_remap(self, dt, layers):
+        """Enforce the new active set without repeating any physical source."""
+        cfg, mc = self.flow_cfg, self.mc
+        components = (self.ux, self.uy, self.uz)
+        indices = (mc["idx_x"], mc["idx_y"], mc["idx_z"])
+        wp.copy(mc["phi_c"], self.phi)
+        for d, (u, idx) in enumerate(zip(components, indices)):
+            wp.launch(_pack_axis_from_3d_kernel, dim=idx.size, inputs=[
+                u, idx, mc["u_f"], wp.float64(0.), d, *self.shape, idx.size], device=_DEV)
+        wp.launch(_block_solid_faces, dim=self.nf, inputs=[
+            self.phi, self.fl, mc["left"], mc["right"], mc["blocked"], mc["u_f"],
+            self.nz, layers, wp.float64(self.void_thr)], device=_DEV)
+        # Keep the physical pressure for snapshots and next-step warm start.
+        # beta_cell has already been consumed by the viscous predictor.
+        wp.copy(self.beta_cell, self.proj.x)
+        self.proj.x.zero_()
+        visc = self.proj.viscous_residual
+        result = run_fused_visc_mg_device(
+            self.proj, mc, self.geom, dt, cfg.rho_liquid, cfg.rho_gas, cfg.mu_liquid, 0.,
+            projection_rtol=cfg.projection_rtol, do_viscous=False, p_init_resident=True,
+            correction_only=True)
+        wp.copy(self.proj.x, self.beta_cell)
+        self.proj.viscous_residual = visc
+        for d, (u, idx) in enumerate(zip(components, indices)):
+            wp.launch(_unpack_axis_to_3d_kernel, dim=idx.size, inputs=[
+                mc["u_f"], idx, u, d, *self.shape, idx.size], device=_DEV)
+        div = float(self.proj.div_max.numpy()[0])
+        if not math.isfinite(div) or div >= 1e30:
+            raise FloatingPointError("Invalid divergence after MAC remap")
+        return div, result[-2], result[-1]
 
     def step(
         self,
@@ -883,6 +1067,42 @@ class GPUResidentState:
         nc, nf = self.nc, self.nf
         cfg = self.flow_cfg
         mat = self.material
+        if self.single_void and not (math.isfinite(dt) and dt > 0.0):
+            raise ValueError("Single-phase dt must be finite and positive")
+        single_void = int(self.single_void)
+        void_thr = self.void_thr
+        if self.baseline_2280832 != void_baseline():
+            raise RuntimeError("LPBF_VOID_BASELINE changed during a resident run")
+        if (void_mode(), void_threshold()) != (self.single_void, void_thr):
+            raise RuntimeError("Recreate resident state after changing phase mode or threshold")
+        n_metal = int(cfg.n_metal_layers or 0)
+        n_top_exit = int(os.environ.get("LPBF_TOP_SPATTER_OUTFLOW", "0").strip())
+        if not (0 < n_top_exit and 0 < n_metal < nz - n_top_exit - 2):
+            n_top_exit = 0
+        powder_freeze = os.getenv("LPBF_POWDER_FREEZE_MODE", "0").strip() == "1"
+        no_sub_refill = os.getenv("LPBF_NO_SUBSTRATE_REFILL", "0").strip() == "1"
+        pin_layers = min(2, n_metal) if no_sub_refill else n_metal
+        # A gated plume needs the physical previous step even with output off.
+        need_evap = bool(need_full_diag or single_void or float(os.getenv("LPBF_PLUME_ATTEN_M", "0")) > 0)
+
+        # One step-start interface. The first transport sweep consumes the
+        # borrowed planes, so the thermal sink retains only their area density.
+        planes = area = None
+        mirror_y = bool(single_void and cfg.symmetry == (1, -1))
+        if single_void:
+            from .vof_warp import void_plic_planes, void_surface_density
+            if (laser_params is not None and beam_xy is not None and cfg.laser_mode != "beer_lambert"
+                    and bool(getattr(laser_params, "y_symmetry", False)) != mirror_y):
+                raise ValueError("Single-phase laser and flow must use the same y symmetry")
+            planes = void_plic_planes(self.phi, nx, ny, nz, dx, dy, dz, mirror_y)
+            if (cfg.enable_marangoni or (cfg.enable_recoil and cfg.recoil_in_gfm)
+                    or (cfg.enable_evaporation and cfg.evap_factor > 0
+                        and os.getenv("LPBF_EVAP_3D_CSF", "0").strip() == "1")):
+                if not hasattr(self, "_void_area"):
+                    self._void_area = wp.zeros_like(self.phi)
+                area = void_surface_density(self.phi, planes, self._void_area, nx, ny, nz, dx, dy, dz)
+
+            self.mc["void_area"] = area
 
         # ------------------------------------------------------------------ #
         # 1. Laser source (raytrace directly in VRAM; falls back cleanly for beer_lambert)
@@ -900,13 +1120,16 @@ class GPUResidentState:
                 q_arr = np.ascontiguousarray(p_cell, dtype=np.float64).ravel() / self.cell_vol
                 wp.copy(self.q_laser_vol, wp.from_numpy(q_arr, device="cpu"), count=nc)
             else:
-                from .optical import read_temp_optics_config as _read_topt, compute_plume_gate as _plume_gate
-                _topt = _read_topt()
-                _pscale = _plume_gate(
-                    getattr(self, "_last_evap_power_W", 0.0),
-                    _topt["plume_pevap_lo"],
-                    _topt["plume_pevap_hi"],
-                )
+                # Evaporation still cools the metal in void mode, but cannot gate optical loss.
+                _pscale = 0.0
+                if not single_void:
+                    from .optical import read_temp_optics_config, compute_plume_gate
+                    _topt = read_temp_optics_config()
+                    _pscale = compute_plume_gate(
+                        getattr(self, "_last_evap_power_W", 0.0),
+                        _topt["plume_pevap_lo"],
+                        _topt["plume_pevap_hi"],
+                    )
                 laser_info = trace_keyhole_rays_device(
                     self.phi, self.fl, self.q_laser_vol,
                     nx, ny, nz, dx, dy, dz,
@@ -914,6 +1137,7 @@ class GPUResidentState:
                     device=_DEV, precision=cfg.warp_precision,
                     temp_1d_w=self.T,
                     plume_scale=_pscale,
+                    void_planes=planes,
                 )
         else:
             self.q_laser_vol.zero_()
@@ -933,6 +1157,10 @@ class GPUResidentState:
                 self.phi, self.kappa_raw, dx, dy, dz, nx, ny, nz,
                 radius=2, passes=None, mirror_y=(cfg.symmetry == (1, -1)),
             )
+            if (single_void and not self.baseline_2280832 and cfg.sigma > 0.0
+                    and os.environ.get("LPBF_VOID_HEIGHT_REFINE", "1").strip() != "0"):
+                from .void_capillary import refine_curvature
+                refine_curvature(self, planes, mirror_y)
         else:
             self.kappa_raw.zero_()
 
@@ -943,13 +1171,18 @@ class GPUResidentState:
         f_mar_comps = None
         mar_3d = (os.environ.get("LPBF_MARANGONI_3D", "0").strip() == "1")
         if cfg.enable_marangoni and abs(cfg.dgamma_dT) > 0.0:
-            normal_mode = "height" if (nx >= 3 and ny >= 3) else "phi"
-            f_mar_comps = marangoni_csf_faces_device(
-                self.mesh, self.T, self.phi, self.fl, cfg.dgamma_dT, self.geom,
-                mag_smooth=1, liq_lo=0.50, normal_from=normal_mode, force_smooth=1,
-                mode_3d=mar_3d, rho_l=cfg.rho_liquid, rho_g=cfg.rho_gas,
-                mirror_y=(cfg.symmetry == (1, -1)),
-            )
+            if single_void:
+                from .void_stress import marangoni
+                f_mar_comps = marangoni(self, planes, area, mirror_y)
+            else:
+                normal_mode = "height" if (nx >= 3 and ny >= 3) else "phi"
+                f_mar_comps = marangoni_csf_faces_device(
+                    self.mesh, self.T, self.phi, self.fl, cfg.dgamma_dT, self.geom,
+                    mag_smooth=1, liq_lo=0.50, normal_from=normal_mode, force_smooth=1,
+                    mode_3d=mar_3d, rho_l=cfg.rho_liquid,
+                    rho_g=cfg.rho_liquid if single_void else cfg.rho_gas,
+                    mirror_y=(cfg.symmetry == (1, -1)),
+                )
             has_extra = 1
 
         use_lit_csf = (not cfg.recoil_in_gfm) and (os.environ.get("LPBF_CSF_RECOIL_LIT", "0").strip() == "1")
@@ -966,7 +1199,7 @@ class GPUResidentState:
             if cfg.recoil_in_gfm:
                 recoil_gfm_device(
                     self.T, self.phi, self.fl, p_rec_gfm_w, nc,
-                    factor=cfg.recoil_factor, mode="gfm", **_rec_kw,
+                    factor=cfg.recoil_factor, mode="void" if single_void else "gfm", **_rec_kw,
                 )
             elif use_lit_csf:
                 p_rec_gfm_w.zero_()
@@ -1002,18 +1235,23 @@ class GPUResidentState:
         )
 
         # Navier-Stokes convective momentum advection in VRAM (matches step_fs.py)
-        if os.environ.get("LPBF_MOMENTUM_ADVECTION", "0").strip() == "1":
+        momentum_substeps = 0
+        momentum_cfl = 0.0
+        advect_u = os.environ.get("LPBF_MOMENTUM_ADVECTION", "0").strip() == "1"
+        remap = single_void and advect_u
+        if advect_u and not single_void:
             umx0, umy0, umz0 = self._gpu_max_abs_3(
                 self.ux, (nx + 1) * ny * nz,
                 self.uy, nx * (ny + 1) * nz,
                 self.uz, nx * ny * (nz + 1),
             )
-            advect_momentum_mac_device(
+            momentum_cfl = (umx0 / dx + umy0 / dy + umz0 / dz) * dt
+            momentum_substeps = advect_momentum_mac_device(
                 self.ux, self.uy, self.uz,
                 dt, dx, dy, dz, nx, ny, nz,
                 open_top=self.open_top_p,
                 umax_xyz=(umx0, umy0, umz0),
-                phi_w=self.phi,
+                phi_w=None if single_void else self.phi,
                 rho_l=float(cfg.rho_liquid),
                 rho_g=float(cfg.rho_gas),
             )
@@ -1031,6 +1269,7 @@ class GPUResidentState:
                   inputs=[self.uz, self.mc["idx_z"], self.mc["u_f"], wp.float64(gz_dt), 2, nx, ny, nz, n_uz], device=_DEV)
 
         # Apply gas_gate, recoil CSF, compute rho_f, drag_f, and u* += dt * extra / rho_f on GPU
+        gas_harm = 1 if (os.environ.get("LPBF_DRAG_GAS_HARMONIC", "0").strip() == "1") else 0
         wp.launch(
             _finalize_extra_drag_face_kernel, dim=nf,
             inputs=[
@@ -1038,10 +1277,19 @@ class GPUResidentState:
                 self.phi, self.beta_cell, self.mc["left"], self.mc["right"],
                 self.mc["rho_f"], self.mc["u_f"],
                 wp.float64(cfg.rho_liquid), wp.float64(cfg.rho_gas), wp.float64(dt),
-                has_extra, has_rec_lit, int(1 if mar_3d else 0), nf,
+                has_extra, has_rec_lit, int(1 if mar_3d else 0), gas_harm,
+                single_void, wp.float64(void_thr), nf,
             ],
             device=_DEV,
         )
+        if single_void:
+            layers = pin_layers if cfg.pin_solid_substrate else 0
+            if cfg.freeze_solid_surface:
+                layers = nz if powder_freeze else n_metal
+            wp.launch(_block_solid_faces, dim=nf,
+                      inputs=[self.phi, self.fl, self.mc["left"], self.mc["right"],
+                              self.mc["blocked"], self.mc["u_f"], nz, layers, wp.float64(void_thr)],
+                      device=_DEV)
         t_forces_done = time.perf_counter()
 
         # ------------------------------------------------------------------ #
@@ -1055,7 +1303,7 @@ class GPUResidentState:
             inputs=[
                 self.kappa_raw, self.T, self.phi, self.fl, self.mc["kappa_c"],
                 wp.float64(cfg.sigma), wp.float64(cfg.dgamma_dT), wp.float64(mat.T_liq),
-                do_sig_t, do_cap_gate, nx, ny, nz,
+                do_sig_t, do_cap_gate, single_void, nx, ny, nz,
             ],
             device=_DEV,
         )
@@ -1088,6 +1336,17 @@ class GPUResidentState:
             )
             has_mu_field = 1
 
+        s_div_w = None
+        if self.vapor_cond is not None and self._vapor_cond_tau_s > 0.0:
+            s_div_w = self.vapor_cond.update(
+                self.phi, self.T, self.fl,
+                self.ux, self.uy, self.uz,
+                T_boil=float(cfg.T_boil_K),
+                T_liq=float(mat.T_liq),
+                dx=dx, dy=dy, dz=dz, dt=dt,
+                tau_cond_s=self._vapor_cond_tau_s,
+            )
+
         _tp, t_viscous_s, t_face_jump_s, t_h2d, t_cg, t3, iters, res = run_fused_visc_mg_device(
             self.proj, self.mc, self.geom, dt,
             cfg.rho_liquid, cfg.rho_gas, cfg.mu_liquid, cfg.sigma,
@@ -1097,7 +1356,7 @@ class GPUResidentState:
             viscous_rtol=cfg.viscous_rtol, maxiter=4000,
             open_top_p=self.open_top_p, release_keyhole_damping=rel_kh_damp,
             prec_damp_w=prec_damp_w, p_init=None, p_init_resident=True,
-            has_mu_field=has_mu_field,
+            has_mu_field=has_mu_field, s_div_w=s_div_w,
         )
 
         # Unpack updated mc["u_f"] directly back into 3D (self.ux, self.uy, self.uz) in VRAM
@@ -1112,11 +1371,13 @@ class GPUResidentState:
                       inputs=[self.mc["uz_top"], self.uz, nx, ny, nz], device=_DEV)
 
         div_linf = float(self.proj.div_max.numpy()[0])
+        if not math.isfinite(div_linf) or div_linf >= 1e30:
+            raise FloatingPointError("Invalid velocity divergence after pressure projection")
         t_d2h = time.perf_counter() - t3
         t_projection_s = time.perf_counter() - _tp
 
         pure_gas_u_cap = float(os.environ.get("LPBF_PURE_GAS_U_CAP", "0").strip() or "0")
-        if pure_gas_u_cap > 0.0:
+        if not single_void and pure_gas_u_cap > 0.0:
             wp.launch(_pure_gas_u_cap_kernel, dim=nc,
                       inputs=[self.ux, self.uy, self.uz, self.phi, self.scale_c,
                               wp.float64(pure_gas_u_cap), nx, ny, nz], device=_DEV)
@@ -1128,45 +1389,85 @@ class GPUResidentState:
         # ------------------------------------------------------------------ #
         # 6. Sub-cycled Weymouth-Yue PLIC VOF + solid freeze/pin in VRAM
         # ------------------------------------------------------------------ #
+        transport = (self.ux, self.uy, self.uz)
+        if single_void:
+            wp.launch(_void_cell_velocity, dim=nc, inputs=[
+                self.phi, *transport, self._carry, ny, nz, wp.float64(void_thr)], device=_DEV)
+            for target, source in zip(self._transport, transport):
+                wp.copy(target, source)
+            transport = self._transport
+            wp.launch(_void_transport_faces, dim=nc, inputs=[
+                self.phi, self._carry, *transport, nx, ny, nz, wp.float64(void_thr)], device=_DEV)
         umax_x, umax_y, umax_z = self._gpu_max_abs_3(
-            self.ux, (nx + 1) * ny * nz,
-            self.uy, nx * (ny + 1) * nz,
-            self.uz, nx * ny * (nz + 1),
+            transport[0], (nx + 1) * ny * nz,
+            transport[1], nx * (ny + 1) * nz,
+            transport[2], nx * ny * (nz + 1),
         )
         u_max = max(umax_x, umax_y, umax_z)
         co_max = max(umax_x * dt / dx, umax_y * dt / dy, umax_z * dt / dz)
         n_vof_sub = max(1, int(math.ceil(co_max / max(cfg.max_vof_cfl, 1e-3))))
+        if single_void:
+            # Each axis can have two inward faces. Bound the entire WY
+            # substep so even a converging minority phase fits in its cell.
+            sum_co = dt * (umax_x/dx + umax_y/dy + umax_z/dz)
+            if 4.0*sum_co > n_vof_sub:
+                from .void_transport import volume_budget
+                wp.launch(volume_budget, dim=nc, inputs=[
+                    *transport, self.scale_c, wp.vec3d(dt/dx,dt/dy,dt/dz), ny, nz, 0], device=_DEV)
+                max_swept = self._gpu_max_abs_1(self.scale_c, nc)
+                n_vof_sub = max(n_vof_sub, int(math.ceil(2.0*max_swept)))
         dt_vof = dt / n_vof_sub
 
-        vol_before = self._gpu_sum_1(self.phi, nc) * self.cell_vol
+        # Reuse the step-end reduction from the preceding step.
+        if not hasattr(self, "_volume"):
+            self._volume = self._gpu_sum_1(self.phi, nc) * self.cell_vol
+        vol_before = self._volume
         wp.copy(self.phi_prev, self.phi, count=nc)
         self._ensure_vof_slots(n_vof_sub)
         gpu_vof_records = []
         phi_cur_in = self.phi_prev
+        if remap:
+            from .void_transport import advect_mac
+            velocity = (self.ux, self.uy, self.uz)
+            momentum_substeps = n_vof_sub
+            momentum_cfl = sum_co
+            if not hasattr(self, "_mac_tmp"):
+                self._mac_tmp = wp.empty_like(max(velocity, key=lambda u: u.size))
+            for u, src in zip(velocity, transport):
+                wp.copy(u, src)
         for sub_i in range(n_vof_sub):
             slot = self._vof_slots[sub_i]
             axis_order = _WY_AXIS_ORDERS[self._wy_counter % 3]
             self._wy_counter += 1
             plic_flux_step_device(
                 phi_cur_in, slot["phi"],
-                (self.ux, self.uy, self.uz),
+                transport,
                 (slot["fx"], slot["fy"], slot["fz"]),
                 dt_vof, dx, dy, dz, nx, ny, nz,
                 reuse_normals=False, axis_order=axis_order,
                 weymouth_yue=True, clip_output=True,
+                void_threshold=void_thr if single_void else 0.0,
+                mirror_y=mirror_y,
+                initial_planes=planes if sub_i == 0 else None,
+                budget_checked=bool(single_void),
             )
             gpu_vof_records.append((slot["phi"], (slot["fx"], slot["fy"], slot["fz"])))
+            if remap:
+                wp.copy(self.scale_c, phi_cur_in)
+                advect_mac(velocity, self.scale_c, self._mac_tmp, gpu_vof_records[-1][1],
+                           axis_order, self.shape)
+            elif single_void:
+                wp.launch(_void_carry_velocity, dim=nc, inputs=[
+                    slot["phi"], self._carry, self._carry_next,
+                    slot["fx"], slot["fy"], slot["fz"], ny, nz], device=_DEV)
+                self._carry, self._carry_next = self._carry_next, self._carry
             phi_cur_in = slot["phi"]
 
         wp.copy(self.phi, phi_cur_in, count=nc)
+        # Closed single-phase VOF has no post-advection refill. Thermal
+        # transport consumes the unmodified slots before the paired exit sink.
         vol_after_adv = self._gpu_sum_1(self.phi, nc) * self.cell_vol
-
-        n_metal = cfg.n_metal_layers
-        n_top_exit = int(os.environ.get("LPBF_TOP_SPATTER_OUTFLOW", "0").strip())
-        powder_freeze = (os.environ.get("LPBF_POWDER_FREEZE_MODE", "0").strip() == "1")
-        no_sub_refill = (os.environ.get("LPBF_NO_SUBSTRATE_REFILL", "0").strip() == "1")
-        pin_layers = min(2, int(n_metal)) if (no_sub_refill and n_metal is not None) else (int(n_metal) if n_metal is not None else 0)
-        if n_metal is not None and n_metal > 0:
+        if not single_void and n_metal > 0:
             if cfg.freeze_solid_surface:
                 if powder_freeze:
                     wp.launch(_freeze_solid_columns_full_kernel, dim=nx * ny,
@@ -1181,11 +1482,7 @@ class GPUResidentState:
                             int(pin_layers), int(n_top_exit), nx, ny, nz],
                     device=_DEV,
                 )
-        elif n_top_exit > 0:
-            wp.launch(_pin_solid_and_top_exit_kernel, dim=nc,
-                      inputs=[self.phi, self.fl, 0, 0, int(n_top_exit), nx, ny, nz], device=_DEV)
-
-        vol_after_pin = self._gpu_sum_1(self.phi, nc) * self.cell_vol
+        ledger = {} if single_void else None
         t_vof_done = time.perf_counter()
 
         # ------------------------------------------------------------------ #
@@ -1207,7 +1504,7 @@ class GPUResidentState:
 
         evap_power_W = two_fluid_thermal_step_device(
             self.T, self.phi_prev, self.fl, self.q_laser_vol,
-            gpu_vof_records, (self.ux, self.uy, self.uz),
+            gpu_vof_records, transport,
             nx, ny, nz, dx, dy, dz, dt, dt_vof, n_cond_sub,
             mat, Cg, k_gas,
             enable_evaporation=cfg.enable_evaporation,
@@ -1218,9 +1515,10 @@ class GPUResidentState:
             evap_T_boil_K=cfg.T_boil_K,
             evap_L_vap=getattr(cfg, "L_vap_J_per_kg", 1.05e7),
             evap_M_mol=getattr(cfg, "M_mol_kg_per_mol", 0.047867),
-            compute_evap_power=need_full_diag,
+            compute_evap_power=need_evap, void_ledger=ledger, exit_start=nz - n_top_exit,
+            void_mirror_y=mirror_y, void_area=area,
         )
-        if need_full_diag:
+        if need_evap:
             self._last_evap_power_W = float(evap_power_W)
 
         T_amb = float(getattr(cfg, "T_ambient_K", 300.0))
@@ -1228,12 +1526,30 @@ class GPUResidentState:
         wp.launch(
             _post_thermal_update_kernel, dim=nc,
             inputs=[
-                self.T, self.fl, self.T_peak,
+                self.T, self.fl, self.T_peak, self.phi,
                 wp.float64(mat.T_sol), wp.float64(1.0 / max(mat.T_liq - mat.T_sol, 1e-12)),
                 wp.float64(T_amb), nm_eff, int(n_top_exit), nx, ny, nz,
             ],
             device=_DEV,
         )
+        remap_time = 0.0
+        if remap:
+            start_remap = time.perf_counter()
+            # Preserve subthreshold transport before the pressure solve
+            # zeros faces outside its domain. Refresh active cells afterwards.
+            wp.launch(_void_cell_velocity, dim=nc, inputs=[
+                self.phi, *velocity, self._carry, ny, nz, wp.float64(0.)], device=_DEV)
+            div2, it2, res2 = self._project_remap(dt, layers)
+            wp.launch(_void_cell_velocity, dim=nc, inputs=[
+                self.phi, *velocity, self._carry, ny, nz, wp.float64(void_thr)], device=_DEV)
+            div_linf = max(div_linf, div2)
+            iters += it2
+            res = max(res, res2)
+            # The next adaptive step must also see newly active faces.
+            end_max = self._gpu_max_abs_3(self.ux,self.ux.size,self.uy,self.uy.size,self.uz,self.uz.size)
+            umax_x, umax_y, umax_z = (max(a,b) for a,b in zip((umax_x,umax_y,umax_z),end_max))
+            u_max = max(umax_x,umax_y,umax_z)
+            remap_time = time.perf_counter()-start_remap
         t_thermal_done = time.perf_counter()
 
         # Essential per-step scalar reductions (1 tiny D2H transfer)
@@ -1244,6 +1560,14 @@ class GPUResidentState:
         sc_end = self._sc.numpy()
         T_max = float(sc_end[0])
         T_min = float(sc_end[1])
+        vol_after_pin = float(sc_end[2]) * self.cell_vol
+        if T_max >= 1e30 or not np.isfinite(sc_end[:3]).all():
+            raise FloatingPointError("Invalid temperature or metal volume")
+        self._volume = vol_after_pin
+        if ledger is not None:
+            ledger["volume_residual_m3"] = vol_after_pin - vol_before + ledger["exit_m3"]
+            ledger["adv_delta_m3"] = vol_after_adv - vol_before
+            ledger["post_delta_m3"] = vol_after_pin - vol_after_adv
 
         marangoni_max = 0.0
         recoil_max = 0.0
@@ -1278,7 +1602,7 @@ class GPUResidentState:
                 inputs=[
                     self.T, self.phi, self.fl, self.ux, self.uy, self.uz,
                     self.mc["kappa_c"], self.kappa_raw,
-                    wp.float64(mat.T_liq), nx, ny, nz,
+                    wp.float64(mat.T_liq), wp.float64(void_thr if single_void else 0.1), single_void, nx, ny, nz,
                     self._r0, self._r1, self._r2, self._r3, self._r4, self._r5,
                     self._r6, self._r7, self._r8,
                     _RED_THREADS,
@@ -1329,7 +1653,8 @@ class GPUResidentState:
                 "projection_copy": t_h2d + t_d2h,
                 "pcg_iterations": int(iters),
                 "vof": t_vof_done - t_momentum_done,
-                "thermal": t_thermal_done - t_vof_done,
+                "thermal": t_thermal_done - t_vof_done - remap_time,
+                "remap_projection": remap_time,
                 "total": time.perf_counter() - t_step_start,
             },
             "capillary_force_max_N_m3_csf_equiv": capillary_force_max,
@@ -1340,6 +1665,12 @@ class GPUResidentState:
             "u_pool_mean_m_s": u_pool_mean,
             "u_gas_max_m_s": u_gas_max,
             "div_linf": div_linf,
+            "pressure_rel_residual": res,
+            "viscous_rel_residual": self.proj.viscous_residual,
+            "momentum_substeps": momentum_substeps,
+            "momentum_cfl": momentum_cfl / max(1, momentum_substeps),
+            "momentum_rate_s": umax_x / dx + umax_y / dy + umax_z / dz,
+            "balance": ledger,
             "vof_courant_max": co_max,
             "vof_substeps": int(n_vof_sub),
             "vof_volume_Before_m3": vol_before,
