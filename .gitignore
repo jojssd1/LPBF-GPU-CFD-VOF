@@ -32,6 +32,12 @@ slurm-*.out
 *.tmp
 *~
 
+# Large papers, videos & heavy local render caches
+references/
+*.mp4
+reports/pv_conserved_3d/
+reports/s3_report_figs/
+
 # OS & IDE
 .DS_Store
 Thumbs.db

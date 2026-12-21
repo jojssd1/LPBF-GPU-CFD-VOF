@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Powder Bed Studio · 粉末床工作台</title>
+<style>
+:root{
+  --paper:#f6f5f2; --card:#ffffff; --ink:#191c22; --ink2:#4c535d; --ink3:#8b919a;
+  --hair:#e7e4de; --hair2:#f0ede8;
+  --accent:#1f3b63; --bronze:#a8792f;
+  --ok:#3f7d5c; --warn:#b3701f; --bad:#a63d3d;
+  --shadow:0 1px 2px rgba(20,24,31,.04), 0 12px 32px -18px rgba(20,24,31,.28);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--paper);color:var(--ink);
+  font:14px/1.6 "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased}
+header{height:58px;display:flex;align-items:center;gap:14px;padding:0 22px;
+  background:rgba(255,255,255,.82);backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--hair);position:sticky;top:0;z-index:20}
+.mark{width:26px;height:26px;border-radius:8px;background:var(--ink);position:relative;flex:0 0 auto}
+.mark:after{content:"";position:absolute;inset:7px;border-radius:3px;
+  background:linear-gradient(135deg,#dbe4f0,#1f3b63)}
+h1{font-size:15px;font-weight:640;margin:0;letter-spacing:.01em}
+h1 em{font-style:normal;color:var(--ink3);font-weight:500;margin-left:8px;font-size:12.5px;
+  letter-spacing:.06em;text-transform:uppercase}
+.grow{flex:1}
+.state{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink2)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(63,125,92,.12)}
+.dot.busy{background:var(--warn);box-shadow:0 0 0 3px rgba(179,112,31,.14);animation:pulse 1.2s infinite}
+.dot.err{background:var(--bad);box-shadow:0 0 0 3px rgba(166,61,61,.14)}
+@keyframes pulse{50%{opacity:.35}}
+main{display:grid;grid-template-columns:392px 1fr;height:calc(100vh - 58px)}
+aside{border-right:1px solid var(--hair);overflow:hidden;display:flex;flex-direction:column;
+  background:linear-gradient(180deg,#fbfaf8,#f6f5f2)}
+.panel-scroll{flex:1;overflow-y:auto;padding:18px 20px 10px;min-height:0}
+.panel-scroll::-webkit-scrollbar{width:9px}
+.panel-scroll::-webkit-scrollbar-thumb{background:#dcd8d1;border-radius:6px}
+.panel-foot{border-top:1px solid var(--hair);padding:12px 20px 14px;display:grid;gap:8px;
+  background:rgba(251,250,248,.94);backdrop-filter:blur(6px)}
+section.blk{margin-bottom:22px}
+.sec{display:flex;align-items:center;gap:10px;margin:0 0 11px;font-size:10.5px;
+  letter-spacing:.14em;text-transform:uppercase;color:var(--ink3);font-weight:650}
+.sec:after{content:"";flex:1;height:1px;background:var(--hair)}
+.row{display:grid;gap:9px;margin-bottom:9px}
+.r2{grid-template-columns:1fr 1fr}
+.r3{grid-template-columns:1fr 1fr 1fr}
+label{display:block;font-size:11px;color:var(--ink3);margin-bottom:4px;letter-spacing:.02em}
+input,select{width:100%;font:13px/1.4 inherit;color:var(--ink);background:#fbfaf8;
+  border:1px solid var(--hair);border-radius:9px;padding:8px 10px;
+  font-variant-numeric:tabular-nums;transition:border-color .15s,box-shadow .15s}
+input:focus,select:focus{outline:none;border-color:var(--accent);
+  box-shadow:0 0 0 3px rgba(31,59,99,.09);background:#fff}
+input:disabled{color:var(--ink3);background:#f2f0ec}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.chip{font-size:11.5px;padding:5px 10px;border-radius:999px;border:1px solid var(--hair);
+  background:#fff;color:var(--ink2);cursor:pointer;transition:.15s;user-select:none}
+.chip:hover{border-color:#cfcabf;color:var(--ink)}
+.chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.sw{display:flex;gap:9px;align-items:center;margin-bottom:10px}
+.sw button{width:27px;height:27px;border-radius:50%;border:2px solid #fff;cursor:pointer;
+  box-shadow:0 0 0 1px var(--hair);transition:transform .12s,box-shadow .12s;padding:0}
+.sw button:hover{transform:scale(1.08)}
+.sw button.on{box-shadow:0 0 0 2px var(--accent)}
+.custom{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.custom input[type=color]{padding:3px;height:34px;cursor:pointer;width:100%;min-width:0;
+  display:block;-webkit-appearance:none;appearance:none}
+.custom input[type=color]::-webkit-color-swatch-wrapper{padding:0}
+.custom input[type=color]::-webkit-color-swatch{border:0;border-radius:6px}
+.act{display:grid;gap:9px;margin-top:4px}
+button.primary{width:100%;padding:12px;border:0;border-radius:11px;background:var(--ink);
+  color:#fff;font:600 13.5px/1 inherit;letter-spacing:.03em;cursor:pointer;
+  transition:transform .12s,box-shadow .12s,background .12s}
+button.primary:hover{background:#282d36;transform:translateY(-1px);
+  box-shadow:0 10px 22px -12px rgba(20,24,31,.7)}
+button.primary:active{transform:none}
+button.primary[disabled]{background:#b9b6b0;cursor:progress;transform:none;box-shadow:none}
+button.ghost{width:100%;padding:9px;border:1px solid var(--hair);border-radius:10px;
+  background:#fff;color:var(--ink2);font:500 12.5px/1 inherit;cursor:pointer}
+button.ghost:hover{border-color:#cfcabf}
+.hint{font-size:11.5px;color:var(--ink3);line-height:1.55;margin:8px 0 0}
+.seg{display:flex;gap:0;border:1px solid var(--hair);border-radius:9px;overflow:hidden;
+  margin-bottom:10px;background:#fff}
+.seg button{flex:1;border:0;background:transparent;padding:7px 0;font:500 12px/1 inherit;
+  color:var(--ink3);cursor:pointer;transition:.15s}
+.seg button+button{border-left:1px solid var(--hair)}
+.seg button.on{background:var(--ink);color:#fff}
+textarea{width:100%;min-height:152px;resize:vertical;font:11.5px/1.7 Consolas,monospace;
+  color:var(--ink);background:#fbfaf8;border:1px solid var(--hair);border-radius:9px;
+  padding:9px 10px}
+textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(31,59,99,.09);
+  background:#fff}
+.stage{position:relative;display:flex;flex-direction:column;min-width:0;background:var(--paper)}
+.bar{display:flex;align-items:center;gap:10px;padding:11px 20px;border-bottom:1px solid var(--hair);
+  background:rgba(255,255,255,.6);flex-wrap:wrap}
+.kpis{display:flex;gap:8px;flex-wrap:wrap}
+.kpi{background:#fff;border:1px solid var(--hair);border-radius:9px;padding:5px 10px;
+  font-size:11.5px;color:var(--ink3);display:flex;gap:6px;align-items:baseline}
+.kpi b{font-size:13px;color:var(--ink);font-weight:640;font-variant-numeric:tabular-nums}
+.bar .grow{flex:1}
+.dl{display:flex;gap:6px;flex-wrap:wrap}
+.dl a{font-size:11.5px;color:var(--ink2);text-decoration:none;padding:5px 9px;border-radius:7px;
+  border:1px solid var(--hair);background:#fff;transition:.15s}
+.dl a:hover{border-color:var(--accent);color:var(--accent)}
+.frame{flex:1;min-height:0;padding:14px 20px 18px}
+iframe{width:100%;height:100%;border:1px solid var(--hair);border-radius:12px;background:#fff;
+  box-shadow:var(--shadow)}
+.empty{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-align:center;color:var(--ink3);gap:8px;padding:30px}
+.empty h2{font-size:19px;color:var(--ink2);font-weight:600;margin:0 0 2px;letter-spacing:.01em}
+.empty p{margin:0;font-size:13px;max-width:430px;line-height:1.75}
+.empty .kbd{font-family:Consolas,monospace;font-size:11.5px;background:#efece7;
+  padding:2px 6px;border-radius:5px;color:var(--ink2)}
+details{margin-top:12px;border-top:1px solid var(--hair);padding-top:10px}
+summary{font-size:11.5px;color:var(--ink3);cursor:pointer;letter-spacing:.03em}
+pre{font:11.5px/1.6 Consolas,monospace;background:#fbfaf8;border:1px solid var(--hair);
+  border-radius:9px;padding:10px;overflow:auto;max-height:190px;color:var(--ink2);margin:8px 0 0}
+.toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);opacity:0;
+  background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;font-size:12.5px;
+  transition:.25s;pointer-events:none;z-index:50;box-shadow:0 14px 30px -16px rgba(0,0,0,.6)}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+.toast.bad{background:var(--bad)}
+@media(max-width:1080px){main{grid-template-columns:1fr;height:auto}
+  aside{border-right:0;border-bottom:1px solid var(--hair)}.frame{height:70vh}}
+</style></head>
+<body>
+<header>
+  <div class="mark"></div>
+  <h1>粉末床工作台 <em>Powder Bed Studio</em></h1>
+  <div class="grow"></div>
+  <div class="state"><span class="dot" id="dot"></span><span id="stateText">就绪</span></div>
+</header>
+
+<main>
+<aside>
+<div class="panel-scroll">
+  <section class="blk">
+    <div class="sec">粒径分布</div>
+    <div class="seg" id="modeSeg">
+      <button class="on" data-m="psd">三点 D10/D50/D90</button>
+      <button data-m="table">自定义分布表</button>
+    </div>
+    <div id="psdBox" style="display:none">
+      <label>每行「粒径 µm , 权重」—— 体积%、质量% 或计数都可以</label>
+      <textarea id="psd" spellcheck="false"># 例：激光粒度仪的体积分布（可直接粘贴两列）
+20   2
+30   6
+45   12
+60   18
+75   20
+90   18
+110  12
+140  12</textarea>
+      <p class="hint">表里的数值直接决定分布，不再假设任何解析形式；首尾不到 0/100 % 时按端点斜率外推。</p>
+    </div>
+    <div class="chips" id="presets">
+      <div class="chip" data-p="1553">15–53</div>
+      <div class="chip" data-p="45105">45–105</div>
+      <div class="chip on" data-p="53150">53–150</div>
+      <div class="chip" data-p="30">旧 30 µm</div>
+    </div>
+    <div class="row r3" id="d3">
+      <div><label>D10 µm</label><input id="d10" class="num" value="54.29"></div>
+      <div><label>D50 µm</label><input id="d50" class="num" value="88.45"></div>
+      <div><label>D90 µm</label><input id="d90" class="num" value="138.9"></div>
+    </div>
+    <div class="row r2">
+      <div><label>筛分下限 µm</label><input id="dmin" class="num" value="53"></div>
+      <div><label>筛分上限 µm</label><input id="dmax" class="num" value="150"></div>
+    </div>
+    <div class="row r2">
+      <div><label>分布族</label>
+        <select id="family">
+          <option value="quantile">插值（精确过点）</option>
+          <option value="lognormal">对数正态</option>
+          <option value="rosin-rammler">Rosin–Rammler</option>
+        </select></div>
+      <div><label>加权口径</label>
+        <select id="weighting">
+          <option value="volume">体积（激光衍射）</option>
+          <option value="number">数量</option>
+        </select></div>
+    </div>
+    <div class="row r2">
+      <div><label>筛分范围语义</label>
+        <select id="sieve">
+          <option value="nominal">名义（推荐）</option>
+          <option value="hard">硬截断</option>
+        </select></div>
+      <div><label>retarget 轮数</label><input id="retarget" class="num" value="6"></div>
+    </div>
+    <p class="hint">“名义”= 53–150 只是牌号，三个百分位才是真分布；真实筛分粉有 5–15 % 体积落在范围外。</p>
+  </section>
+
+  <section class="blk">
+    <div class="sec">压实方式</div>
+    <div class="seg" id="packSeg">
+      <button class="on" data-p="ballistic">弹道落球（快）</button>
+      <button data-p="dem">DEM 接触力学（真实）</button>
+    </div>
+    <div id="demBox" style="display:none">
+      <div class="row r2">
+        <div><label>摩擦系数 μ</label><input id="dem_mu" class="num" value="0.20"></div>
+        <div><label>投料倍数</label><input id="dem_pour" class="num" value="1.5"></div>
+      </div>
+      <div class="row r2">
+        <div><label>振动强度 Γ</label><input id="dem_vib" class="num" value="6"></div>
+        <div><label>每轮耗时</label><input class="num" value="约 1–2 分钟" disabled></div>
+      </div>
+      <p class="hint">DEM = 软球接触力学（法向弹簧-阻尼 + 库仑摩擦），颗粒自己沉降、滑动、卡死，
+      孔隙率由力学算出而不是指定。弹道法 φ≈0.46，DEM φ≈0.55–0.62。</p>
+    </div>
+
+    <div class="sec">床层范围</div>
+    <div class="row r2">
+      <div><label>x 起 µm</label><input id="xmin" class="num" value="-600"></div>
+      <div><label>x 止 µm</label><input id="xmax" class="num" value="1400"></div>
+    </div>
+    <div class="row r2">
+      <div><label>y 半宽 µm</label><input id="ymax" class="num" value="800"></div>
+      <div><label>层厚 µm</label><input id="layer" value="auto"></div>
+    </div>
+    <p class="hint">y = 0 是对称面（半域）。层厚填 <span class="kbd">auto</span> 时按 1.25·D90 与 1.15·Dmax 自动取整。</p>
+  </section>
+
+  <section class="blk">
+    <div class="sec">压实与随机</div>
+    <div class="row r3">
+      <div><label>固体分数</label><input id="solid_fraction" class="num" value="0.50"></div>
+      <div><label>压实容差</label><input id="overlap" class="num" value="0.06"></div>
+      <div><label>尝试次数</label><input id="attempts" class="num" value="40"></div>
+    </div>
+    <div class="row r2">
+      <div><label>放置顺序</label>
+        <select id="order"><option value="desc">大颗粒先</option>
+        <option value="random">随机</option></select></div>
+      <div><label>随机种子</label><input id="seed" class="num" value="20261026"></div>
+    </div>
+  </section>
+
+  <section class="blk">
+    <div class="sec">粉末配色</div>
+    <div class="sw" id="swatches"></div>
+    <div class="custom">
+      <div><label>细颗粒</label><input type="color" id="colour_lo" value="#dbe4f0"></div>
+      <div><label>粗颗粒</label><input type="color" id="colour_hi" value="#1f3b63"></div>
+    </div>
+    <p class="hint">配色同时作用于 3D 视图、床面高度图与粒径分布柱。</p>
+  </section>
+
+  <section class="blk">
+    <details><summary>输出目录与日志</summary>
+      <div class="row" style="margin-top:8px"><input id="outdir" value=""></div>
+      <pre id="log">—</pre>
+    </details>
+  </section>
+</div>
+<div class="panel-foot">
+  <button class="primary" id="go">生成粉末床</button>
+  <button class="ghost" id="quit">退出程序</button>
+</div>
+</aside>
+
+<section class="stage">
+  <div class="bar">
+    <div class="kpis" id="kpis"></div>
+    <div class="grow"></div>
+    <div class="dl" id="dl"></div>
+  </div>
+  <div class="frame" id="frame">
+    <div class="empty" id="empty">
+      <h2>还没有生成</h2>
+      <p>左侧设定粒径分布、床层范围与配色，点“生成粉末床”。<br>
+      生成后会同时得到 <span class="kbd">.h</span> 头文件、三张 CSV 和一份交互式报告。</p>
+      <p style="margin-top:14px;color:#a9aeb6;font-size:12px">快捷键 <span class="kbd">Ctrl</span> + <span class="kbd">Enter</span></p>
+    </div>
+  </div>
+</section>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const ids = ["d10","d50","d90","dmin","dmax","retarget","xmin","xmax","ymax","layer",
+             "solid_fraction","overlap","attempts","seed","outdir","colour_lo","colour_hi"];
+let INIT = null, PAL = {};
+
+function toast(msg, bad) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = "toast on" + (bad ? " bad" : "");
+  clearTimeout(t._t);
+  t._t = setTimeout(() => t.className = "toast", 3200);
+}
+function setState(txt, kind) {
+  $("#stateText").textContent = txt;
+  $("#dot").className = "dot" + (kind ? " " + kind : "");
+}
+
+function params() {
+  const pack = document.querySelector("#packSeg .on").dataset.p;
+  const seg = document.querySelector("#modeSeg .on").dataset.m;
+  const mode = seg === "table" ? "table" : ($("#d50").disabled ? "legacy" : "psd");
+  const p = { mode: mode, psd: $("#psd").value };
+  ids.forEach(k => { const el = $("#" + k); if (el) p[k] = el.value.trim(); });
+  ["family","weighting","sieve","order"].forEach(k => p[k] = $("#" + k).value);
+  p.packing = pack;
+  ["dem_mu","dem_pour","dem_vib"].forEach(k => { const el = $("#"+k); if (el) p[k] = el.value.trim(); });
+  p.name = "";
+  return p;
+}
+
+let _sieve = ["53", "150"];
+function setMode(m) {
+  document.querySelectorAll("#modeSeg button").forEach(b =>
+    b.classList.toggle("on", b.dataset.m === m));
+  const table = m === "table";
+  if (table) {                       // 表模式：范围由表本身决定，别被上一次的筛分值截断
+    _sieve = [$("#dmin").value, $("#dmax").value];
+    $("#dmin").value = ""; $("#dmax").value = "";
+    $("#dmin").placeholder = "表内最小"; $("#dmax").placeholder = "表内最大";
+  } else {
+    $("#dmin").value = _sieve[0]; $("#dmax").value = _sieve[1];
+    $("#dmin").placeholder = ""; $("#dmax").placeholder = "";
+  }
+  $("#psdBox").style.display = table ? "block" : "none";
+  $("#d3").style.display = table ? "none" : "grid";
+  $("#presets").style.display = table ? "none" : "flex";
+  $("#family").disabled = table;
+}
+
+async function boot() {
+  const r = await fetch("/api/init").then(r => r.json());
+  INIT = r; PAL = r.palettes;
+  $("#outdir").value = r.outdir;
+  const sw = $("#swatches");
+  Object.entries(PAL).forEach(([k, v], i) => {
+    const b = document.createElement("button");
+    b.title = k;
+    b.style.background = "linear-gradient(135deg," + v[0] + "," + v[1] + ")";
+    if (i === 0) b.className = "on";
+    b.onclick = () => {
+      document.querySelectorAll(".sw button").forEach(x => x.classList.remove("on"));
+      b.classList.add("on");
+      $("#colour_lo").value = v[0]; $("#colour_hi").value = v[1];
+    };
+    sw.appendChild(b);
+  });
+}
+
+function applyPreset(tag) {
+  const P = {
+    "1553":  [19.8, 33, 52, 15, 53],
+    "45105": [50, 78, 103, 45, 105],
+    "53150": [54.29, 88.45, 138.9, 53, 150],
+    "30":    [null, 30, null, 12, 56],
+  }[tag];
+  if (tag === "30") {
+    $("#d10").value = ""; $("#d90").value = "";
+    $("#d10").disabled = true; $("#d90").disabled = true;
+    $("#d50").value = 30;
+    $("#family").value = "lognormal";
+    $("#retarget").value = 0;
+    $("#dmin").value = 12; $("#dmax").value = 56;
+    $("#layer").value = 50;
+  } else {
+    $("#d10").disabled = false; $("#d90").disabled = false;
+    $("#d10").value = P[0]; $("#d50").value = P[1]; $("#d90").value = P[2];
+    $("#dmin").value = P[3]; $("#dmax").value = P[4];
+    $("#family").value = "quantile";
+    $("#retarget").value = 6;
+    $("#layer").value = "auto";
+  }
+  document.querySelectorAll("#presets .chip").forEach(c =>
+    c.classList.toggle("on", c.dataset.p === tag));
+}
+
+async function run() {
+  const btn = $("#go");
+  btn.disabled = true; btn.textContent = "生成中…";
+  setState("生成中", "busy");
+  const t0 = performance.now();
+  try {
+    const res = await fetch("/api/generate", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(params())
+    }).then(r => r.json());
+    if (!res.ok) {
+      setState("失败", "err");
+      toast(res.error || "生成失败", true);
+      $("#log").textContent = (res.log || "") + "\n" + (res.error || "");
+      return;
+    }
+    renderResult(res);
+    setState("完成 · " + (res.seconds || 0).toFixed(1) + " s");
+    toast("已生成 " + (res.summary.N_grains || "?") + " 颗颗粒");
+  } catch (e) {
+    setState("失败", "err"); toast(String(e), true);
+  } finally {
+    btn.disabled = false; btn.textContent = "生成粉末床";
+  }
+}
+
+function renderResult(res) {
+  $("#empty").style.display = "none";
+  let f = $("#preview");
+  if (!f) {
+    f = document.createElement("iframe");
+    f.id = "preview";
+    $("#frame").appendChild(f);
+  }
+  f.src = res.report + "?_=" + Date.now();
+
+  const S = res.summary || {};
+  const pick = [["N_grains","颗"],["layer","µm"],["porosity","孔隙"],["bed_top","床顶 µm"],
+                ["D50_bed_volume","D50 µm"],["delta_opt_D32","δ µm"]];
+  $("#kpis").innerHTML = pick.filter(k => S[k[0]] !== undefined)
+    .map(([k,u]) => `<span class="kpi"><b>${fmt(S[k])}</b>${u}</span>`).join("");
+
+  $("#dl").innerHTML = res.files.filter(x => !x.name.endsWith(".json"))
+    .map(x => `<a href="${x.url}" target="_blank">${tagName(x.name)}</a>`).join("");
+  $("#log").textContent = res.log.trim() + "\n\n输出目录: " + res.outdir;
+}
+const fmt = v => (typeof v === "string" && v.length > 8) ? v.slice(0, 8)
+  : (isNaN(+v) ? v : (+v).toFixed(Math.abs(+v) < 1 ? 3 : 1));
+const tagName = n => n.endsWith("_report.html") ? "报告"
+  : n.endsWith("_summary.csv") ? "汇总 CSV" : n.endsWith("_psd.csv") ? "分布 CSV"
+  : n.endsWith(".csv") ? "颗粒 CSV" : n.endsWith(".h") ? "头文件 .h" : n;
+
+document.querySelectorAll("#presets .chip").forEach(c =>
+  c.onclick = () => applyPreset(c.dataset.p));
+document.querySelectorAll("#modeSeg button").forEach(b =>
+  b.onclick = () => setMode(b.dataset.m));
+document.querySelectorAll("#packSeg button").forEach(b =>
+  b.onclick = () => setPack(b.dataset.p));
+
+function setPack(v) {
+  document.querySelectorAll("#packSeg button").forEach(b =>
+    b.classList.toggle("on", b.dataset.p === v));
+  $("#demBox").style.display = v === "dem" ? "block" : "none";
+}
+$("#go").onclick = run;
+$("#quit").onclick = async () => {
+  await fetch("/api/quit", {method: "POST"});
+  document.body.innerHTML = '<div style="padding:60px;font:15px system-ui;color:#4c535d">' +
+    '程序已退出，可以关闭这个标签页。</div>';
+};
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") run();
+});
+["colour_lo","colour_hi"].forEach(k => $("#" + k).onchange = () =>
+  document.querySelectorAll(".sw button").forEach(x => x.classList.remove("on")));
+boot().then(() => {
+  const H = location.hash.slice(1).split(",");
+  if (H.includes("table")) setMode("table");
+  if (H.includes("auto")) run();
+});
+</script>
+</body></html>

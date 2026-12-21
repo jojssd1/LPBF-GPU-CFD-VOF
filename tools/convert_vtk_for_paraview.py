@@ -1,4 +1,4 @@
-"""Convert run_coupled_case.py C-order ASCII VTK snapshots into standard Fortran-order
+"""Convert run_coupled_case.py C/F-order ASCII VTK snapshots into standard Fortran-order
 binary Legacy VTK STRUCTURED_POINTS files + case.pvd for instant ParaView 3D animation.
 
 Fixes the C-order vs VTK Fortran-order axis mismatch and aligns coordinates to FLOW-3D
@@ -20,6 +20,7 @@ Z_OFFSET_UM = 180.0
 
 def parse_solver_vtk(path: Path) -> tuple[tuple[int, int, int], float, dict[str, np.ndarray], np.ndarray | None]:
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    order = "F" if "order=F" in lines[1] else "C"  # old solver snapshots had z fastest
     nx = ny = nz = 0
     dx = 6e-6
     scalars: dict[str, np.ndarray] = {}
@@ -49,7 +50,7 @@ def parse_solver_vtk(path: Path) -> tuple[tuple[int, int, int], float, dict[str,
                 vals = np.array(buf[:need], dtype=np.float32)
             else:
                 i += need
-            scalars[name] = vals.reshape((nx, ny, nz), order="C")
+            scalars[name] = vals.reshape((nx, ny, nz), order=order)
             continue
         elif line.startswith("VECTORS"):
             i += 1
@@ -57,7 +58,7 @@ def parse_solver_vtk(path: Path) -> tuple[tuple[int, int, int], float, dict[str,
             vec_lines = lines[i : i + need]
             arr = np.fromstring(" ".join(vec_lines), sep=" ", count=need * 3, dtype=np.float32)
             if arr.size == need * 3:
-                vectors = arr.reshape((nx, ny, nz, 3), order="C")
+                vectors = arr.reshape(-1, 3).reshape((nx, ny, nz, 3), order=order)
             i += need
             continue
         i += 1

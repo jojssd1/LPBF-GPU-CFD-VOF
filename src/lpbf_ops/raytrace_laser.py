@@ -30,6 +30,7 @@ import numpy as np
 
 from .optical import N_TI64, K_TI64, fresnel_absorptivity, fresnel_normal, read_temp_optics_config
 from .vof import interface_normal
+from .drude import Drude
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,8 @@ class RayTraceLaserParameters:
     beer_lambert_ell_m: float = 0.0   # 0 deposits entirely in hit cell
     y_symmetry: bool = False          # mirror rays at y=0 for --half-y runs
 
+    drude: Drude | None = None  # resident single-phase ray tracer only
+
     def __post_init__(self):
         if self.power_w <= 0.0:
             raise ValueError("power_w must be positive")
@@ -66,7 +69,7 @@ class RayTraceLaserParameters:
 def build_gaussian_rays(params: RayTraceLaserParameters, bx: float, by: float,
                         z_start: float, lx: float, ly: float,
                         dx: float | None = None, dy: float | None = None,
-                        sub_per_cell: int | None = None):
+                        sub_per_cell: int | None = None, *, group_cells: bool = False):
     """Build deterministic 2-D quadrature rays over the Gaussian laser spot.
 
     Intensity profile:
@@ -127,16 +130,38 @@ def build_gaussian_rays(params: RayTraceLaserParameters, bx: float, by: float,
     fy = 0.5 * (erf((ey[1:] - by) / sy) - erf((ey[:-1] - by) / sy))
 
     patch_power = params.power_w * (fx[:, None] * fy[None, :])
-    X, Y = np.meshgrid(cx, cy, indexing="ij")
     keep = patch_power > (params.power_w * 1e-12)
+    bd = np.asarray(params.beam_dir, dtype=float)
+    bd = bd / max(float(np.linalg.norm(bd)), 1e-30)
+    if use_cell_aligned and group_cells and m > 1:
+        # Order by (cell x, cell y, sub x, sub y). Keep the original
+        # reduction order for the fixed-point deposition scale.
+        nx, ny = ix_hi-ix_lo, iy_hi-iy_lo
+        shape = (nx, ny, m, m)
+        x = cx.reshape(nx, 1, m, 1)
+        y = cy.reshape(1, ny, 1, m)
+        pp = patch_power.reshape(nx, m, ny, m).transpose(0, 2, 1, 3)
+        if keep.all():
+            p_in = float(patch_power.sum())
+            origins = np.empty(shape + (3,), dtype=float)
+            origins[..., 0], origins[..., 1], origins[..., 2] = x, y, z_start
+            origins = origins.reshape(-1, 3)
+            powers = pp.ravel()
+        else:
+            p_in = float(patch_power[keep].sum())
+            mask = keep.reshape(nx, m, ny, m).transpose(0, 2, 1, 3)
+            powers = pp[mask]
+            origins = np.column_stack((np.broadcast_to(x, shape)[mask],
+                                       np.broadcast_to(y, shape)[mask],
+                                       np.full(powers.size, float(z_start))))
+        return origins, np.broadcast_to(bd, origins.shape), powers, p_in
 
+    X, Y = np.meshgrid(cx, cy, indexing="ij")
     origins = np.column_stack([
         X[keep].ravel(),
         Y[keep].ravel(),
         np.full(int(keep.sum()), float(z_start), dtype=float),
     ])
-    bd = np.asarray(params.beam_dir, dtype=float)
-    bd = bd / max(float(np.linalg.norm(bd)), 1e-30)
     dirs = np.broadcast_to(bd[None, :], origins.shape).copy()
     powers = patch_power[keep].ravel().copy()
     return origins, dirs, powers, float(powers.sum())

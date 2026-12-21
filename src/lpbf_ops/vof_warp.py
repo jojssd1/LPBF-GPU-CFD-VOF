@@ -317,7 +317,7 @@ if WARP_AVAILABLE:
     def _interface_normals_kernel(phi: wp.array(dtype=wp.float64),
                                   out: wp.array(dtype=wp.float64),
                                   hx: wp.float64, hy: wp.float64, hz: wp.float64,
-                                  nx: int, ny: int, nz: int):
+                                  nx: int, ny: int, nz: int, single_void: int):
         """Hybrid 3x3x3 WLS + Youngs interface normals, matching plic_flux.interface_normals."""
         idx = wp.tid()
         if idx >= nx * ny * nz:
@@ -438,7 +438,12 @@ if WARP_AVAILABLE:
         ymag = wp.sqrt(gyx * gyx + gyy * gyy + gyz * gyz)
         oky = int(0)
         uyx = wp.float64(0.0); uyy = wp.float64(0.0); uyz = wp.float64(0.0)
-        if ymag > wp.float64(1e-30):
+        # Do not turn cancellation roundoff in a symmetric stencil into
+        # an arbitrary unit vector for an unresolved single-phase sheet.
+        youngs_eps = wp.float64(1e-30)
+        if single_void != 0:
+            youngs_eps = wp.float64(1e-14)
+        if ymag > youngs_eps:
             oky = int(1)
             uyx = gyx / ymag
             uyy = gyy / ymag
@@ -479,7 +484,8 @@ if WARP_AVAILABLE:
                                       phi: wp.array(dtype=wp.float64),
                                       m_out: wp.array(dtype=wp.float64),
                                       hx: wp.float64, hy: wp.float64, hz: wp.float64,
-                                      nx: int, ny: int, nz: int):
+                                      nx: int, ny: int, nz: int,
+                                      mirror_y: int, unit_cell: int):
         """Canonical sign (flip if m.grad(phi) > 1e-6) + normalise, matching plic_flux."""
         idx = wp.tid()
         if idx >= nx * ny * nz:
@@ -503,6 +509,9 @@ if WARP_AVAILABLE:
         if ny > 1:
             if j == 0:
                 gy = (phi[idx + nz] - phi[idx]) / hy
+                if mirror_y != 0:
+                    # Cell-centred reflection: phi[-1] = phi[0].
+                    gy *= wp.float64(0.5)
             elif j == ny - 1:
                 gy = (phi[idx] - phi[idx - nz]) / hy
             else:
@@ -529,6 +538,11 @@ if WARP_AVAILABLE:
                 my = -my
                 mz = -mz
 
+        if unit_cell != 0:
+            # Convert physical normal to the unit cube used by alpha and flux.
+            mx *= hx
+            my *= hy
+            mz *= hz
         nrm = wp.sqrt(mx * mx + my * my + mz * mz)
         if nrm > wp.float64(1e-12):
             inv_n = wp.float64(1.0) / nrm
@@ -660,13 +674,159 @@ if WARP_AVAILABLE:
                 return
         cfl_out[fid] = wp.clamp(vel[fid] * scale, wp.float64(-1.0), wp.float64(1.0))
 
+    @wp.func
+    def _void_box_edge(q: int, m: wp.array(dtype=wp.float64), a: wp.array(dtype=wp.float64)):
+        # A plane always has a unit normal. For a centred subcell box the
+        # normal is zero and alpha stores the side fraction, not a plane offset.
+        if m[3*q] == wp.float64(0.) and m[3*q+1] == wp.float64(0.) and m[3*q+2] == wp.float64(0.):
+            return a[q]
+        return wp.float64(0.)
+
+    @wp.func
+    def _void_aperture(q: int, axis: int, side: int,
+                       p: wp.array(dtype=wp.float64), m: wp.array(dtype=wp.float64),
+                       alpha: wp.array(dtype=wp.float64)) -> wp.float64:
+        # Area fraction of the square covered by the donor half-space.
+        if p[q] <= wp.float64(0.0) or p[q] >= wp.float64(1.0):
+            return wp.clamp(p[q], wp.float64(0.0), wp.float64(1.0))
+        a = m[3*q+axis]
+        b = m[3*q+(axis+1)%3]
+        c = m[3*q+(axis+2)%3]
+        if a*a+b*b+c*c < wp.float64(1.e-30):
+            if alpha[q] > wp.float64(0.):
+                return wp.float64(0.)
+            # Same volume-matched horizontal slab as wp_plane_at.
+            if axis == 2:
+                return wp.float64(1-side)
+            return p[q]
+        cut = alpha[q] - wp.float64(side)*a - wp.min(b, wp.float64(0.0)) - wp.min(c, wp.float64(0.0))
+        return _plic_area2d(b, c, cut)
+
+    @wp.func
+    def _surface_parts(q: int, p: wp.array(dtype=wp.float64), m: wp.array(dtype=wp.float64),
+                       alpha: wp.array(dtype=wp.float64), nx: int, ny: int, nz: int,
+                       dx: wp.float64, dy: wp.float64, dz: wp.float64):
+        cut = wp.vec3d(wp.float64(0.))
+        exposed = wp.vec3d(wp.float64(0.))
+        edge = _void_box_edge(q, m, alpha)
+        if edge > wp.float64(0.) and p[q] < wp.float64(1.):
+            s = wp.float64(2.)*edge*edge
+            return cut, wp.vec3d(s/dx, s/dy, s/dz)
+        for axis in range(3):
+            stride = int(1)
+            size = nz
+            h = dz
+            if axis == 0:
+                stride = ny*nz
+                size = nx
+                h = dx
+            elif axis == 1:
+                stride = nz
+                size = ny
+                h = dy
+            index = (q/stride)%size
+            lo = _void_aperture(q, axis, 0, p, m, alpha)
+            hi = _void_aperture(q, axis, 1, p, m, alpha)
+            cut[axis] = (lo-hi)/h
+            if index > 0 and lo > wp.float64(0.0):
+                exposed[axis] += wp.max(wp.float64(0.0), lo-_void_aperture(q-stride, axis, 1, p, m, alpha))/h
+            if index+1 < size and hi > wp.float64(0.0):
+                exposed[axis] += wp.max(wp.float64(0.0), hi-_void_aperture(q+stride, axis, 0, p, m, alpha))/h
+        return cut, exposed
+
+    @wp.kernel
+    def _void_surface_density(p: wp.array(dtype=wp.float64), m: wp.array(dtype=wp.float64),
+                              alpha: wp.array(dtype=wp.float64), area: wp.array(dtype=wp.float64),
+                              nx: int, ny: int, nz: int, dx: wp.float64, dy: wp.float64, dz: wp.float64):
+        # Surface area per volume [1/m]. Divergence theorem on the metal
+        # polyhedron gives the internal cut vector from its six apertures.
+        # Add only net exposed face area on the metal side. This is exact
+        # for nested footprints and a lower bound for crossing footprints.
+        q = wp.tid()
+        area[q] = wp.float64(0.0)
+        if p[q] <= wp.float64(0.0):
+            return
+        cut, exposed = _surface_parts(q, p, m, alpha, nx, ny, nz, dx, dy, dz)
+        area[q] = wp.length(cut) + exposed[0] + exposed[1] + exposed[2]
+
+    @wp.func
+    def _unresolved_donor(p: wp.array(dtype=wp.float64), q: int,
+                          nx: int, ny: int, nz: int, threshold: wp.float64) -> bool:
+        # Freeze the connectivity for all three sweeps. Only true interior
+        # neighbours count. A symmetry ghost is the donor's own reflection.
+        if p[q] <= wp.float64(0.0) or p[q] >= wp.float64(1.0):
+            return False
+        i = q / (ny * nz)
+        j = (q / nz) % ny
+        k = q % nz
+        # Warp 1.4 evaluates both operands of "and" before combining them.
+        # Keep every neighbour load inside its own bounds-checked branch.
+        if i > 0:
+            if p[q - ny*nz] >= threshold:
+                return False
+        if i+1 < nx:
+            if p[q + ny*nz] >= threshold:
+                return False
+        if j > 0:
+            if p[q - nz] >= threshold:
+                return False
+        if j+1 < ny:
+            if p[q + nz] >= threshold:
+                return False
+        if k > 0:
+            if p[q - 1] >= threshold:
+                return False
+        if k+1 < nz:
+            if p[q + 1] >= threshold:
+                return False
+        return True
+
+    @wp.kernel
+    def _void_subcell_geometry(p: wp.array(dtype=wp.float64), m: wp.array(dtype=wp.float64),
+                               a: wp.array(dtype=wp.float64), nx: int, ny: int, nz: int,
+                               threshold: wp.float64):
+        # Use the same connectivity as the conservative donor fallback.
+        # A laterally continuous sheet still has two supported tangents.
+        q = wp.tid()
+        if not _unresolved_donor(p, q, nx, ny, nz, threshold):
+            return
+        tangents = int(0)
+        for axis in range(3):
+            stride = int(1)
+            size = nz
+            if axis == 0:
+                stride = ny*nz
+                size = nx
+            elif axis == 1:
+                stride = nz
+                size = ny
+            index = (q/stride)%size
+            supported = int(1)
+            # As above, compound conditions can read beyond either end.
+            if index > 0:
+                if p[q-stride] < p[q]:
+                    supported = 0
+            if index+1 < size:
+                if p[q+stride] < p[q]:
+                    supported = 0
+            if size > 1:
+                tangents += supported
+        if tangents < 2:
+            # A centred, volume-matched box is an unresolved shape model.
+            # Its area vanishes as phi^(2/3), with no mass or heat clipping.
+            m[3*q] = wp.float64(0.)
+            m[3*q+1] = wp.float64(0.)
+            m[3*q+2] = wp.float64(0.)
+            a[q] = wp.pow(p[q], wp.float64(1.)/wp.float64(3.))
+
     @wp.kernel
     def _plic_flux_kernel(phi: wp.array(dtype=wp.float64),
                           normals: wp.array(dtype=wp.float64),
                           alpha: wp.array(dtype=wp.float64),
                           cfl: wp.array(dtype=wp.float64),
                           flux: wp.array(dtype=wp.float64),
-                          axis: int, nx: int, ny: int, nz: int):
+                          axis: int, nx: int, ny: int, nz: int,
+                          initial: wp.array(dtype=wp.float64), threshold: wp.float64):
         fid = wp.tid()
         nface = 0
         if axis == 0:
@@ -721,6 +881,12 @@ if WARP_AVAILABLE:
         if ph <= wp.float64(0.0):
             flux[fid] = wp.float64(0.0)
             return
+        if threshold > wp.float64(0.0):
+            if _unresolved_donor(initial, donor, nx, ny, nz, threshold):
+                # A single plane cannot track a translating subcell drop.
+                # Use a bounded donor fraction on the SAME face for VOF and H.
+                flux[fid] = c * ph
+                return
         nxv = normals[donor * 3]
         nyv = normals[donor * 3 + 1]
         nzv = normals[donor * 3 + 2]
@@ -994,7 +1160,7 @@ def interface_normals_warp(phi: np.ndarray, dx: float = 1.0, dy: float = 1.0,
     wp.launch(_interface_normals_kernel, dim=nx * ny * nz,
               inputs=[buf["phi_a"], buf["nrm_raw"],
                       wp.float64(dx), wp.float64(dy), wp.float64(dz),
-                      int(nx), int(ny), int(nz)],
+                      int(nx), int(ny), int(nz), 0],
               device=_DEV)
     return buf["nrm_raw"].numpy().reshape(nx, ny, nz, 3)
 
@@ -1076,14 +1242,14 @@ def plic_flux_step_warp(phi, vel_face, dt, dx, normals=None, alpha_method="fast"
     else:
         wp.launch(_interface_normals_kernel, dim=nc,
                   inputs=[pcur, nrm_raw, wp.float64(hx), wp.float64(hy), wp.float64(hz),
-                          int(nx), int(ny), int(nz)],
+                          int(nx), int(ny), int(nz), 0],
                   device=_DEV)
 
     # Canonicalise & normalise fixed normals once (matching plic_flux_step)
     wp.launch(_plic_canonical_normal_kernel, dim=nc,
               inputs=[nrm_raw, pcur, nrm_fixed,
                       wp.float64(hx), wp.float64(hy), wp.float64(hz),
-                      int(nx), int(ny), int(nz)],
+                      int(nx), int(ny), int(nz), 0, 0],
               device=_DEV)
 
     # 3-axis sweep: 100% GPU-resident, zero D2H/H2D or allocations inside loop
@@ -1091,19 +1257,19 @@ def plic_flux_step_warp(phi, vel_face, dt, dx, normals=None, alpha_method="fast"
         if (not reuse_normals) and (normals is None) and step_idx > 0:
             wp.launch(_interface_normals_kernel, dim=nc,
                       inputs=[pcur, nrm_fixed, wp.float64(hx), wp.float64(hy), wp.float64(hz),
-                              int(nx), int(ny), int(nz)],
+                              int(nx), int(ny), int(nz), 0],
                       device=_DEV)
         wp.launch(_plic_canonical_normal_kernel, dim=nc,
                   inputs=[nrm_fixed, pcur, nrm_now,
                           wp.float64(hx), wp.float64(hy), wp.float64(hz),
-                          int(nx), int(ny), int(nz)],
+                          int(nx), int(ny), int(nz), 0, 0],
                   device=_DEV)
         wp.launch(_plic_alpha_flat_kernel, dim=nc,
                   inputs=[nrm_now, pcur, alpha_w, int(nc)],
                   device=_DEV)
         wp.launch(_plic_flux_kernel, dim=buf["fn"][axis],
                   inputs=[pcur, nrm_now, alpha_w, buf["cfl"][axis], buf["flux"][axis],
-                          int(axis), int(nx), int(ny), int(nz)],
+                          int(axis), int(nx), int(ny), int(nz), pcur, wp.float64(0.0)],
                   device=_DEV)
         if weymouth_yue:
             wp.launch(_plic_update_axis_wy_kernel, dim=nc,
@@ -1142,6 +1308,32 @@ def plic_volume_warp(n_sorted, a_scaled):
     return out.numpy()
 
 
+def void_plic_planes(phi, nx, ny, nz, dx, dy, dz, mirror_y, threshold=None):
+    """Borrow the VOF workspace until the next sweep. All geometry stays on GPU."""
+    buf = _get_plic_buffers(nx, ny, nz)
+    raw, normal, alpha = buf["nrm_raw"], buf["nrm_now"], buf["alpha"]
+    nc = nx * ny * nz
+    grid = [wp.float64(dx), wp.float64(dy), wp.float64(dz), nx, ny, nz]
+    wp.launch(_interface_normals_kernel, dim=nc, inputs=[phi, raw, *grid, 1], device=_DEV)
+    wp.launch(_plic_canonical_normal_kernel, dim=nc,
+              inputs=[raw, phi, normal, *grid, int(mirror_y), 1], device=_DEV)
+    wp.launch(_plic_alpha_flat_kernel, dim=nc, inputs=[normal, phi, alpha, nc], device=_DEV)
+    if threshold is None:
+        from .void_mode import void_threshold
+        threshold = void_threshold()
+    wp.launch(_void_subcell_geometry, dim=nc, inputs=[
+        phi, normal, alpha, nx, ny, nz, wp.float64(threshold)], device=_DEV)
+    return normal, alpha
+
+
+def void_surface_density(phi, planes, out, nx, ny, nz, dx, dy, dz):
+    """Freeze A/V on the supplied PLIC planes before the transport sweep reuses them."""
+    wp.launch(_void_surface_density, dim=nx*ny*nz, inputs=[
+        phi, *planes, out, nx, ny, nz, wp.float64(dx), wp.float64(dy), wp.float64(dz)],
+        device=_DEV)
+    return out
+
+
 def plic_flux_step_device(
     phi_in_w,
     phi_out_w,
@@ -1158,8 +1350,16 @@ def plic_flux_step_device(
     axis_order=(0, 1, 2),
     weymouth_yue: bool = True,
     clip_output: bool = True,
+    void_threshold: float = 0.0,
+    mirror_y: bool = False,
+    initial_planes=None,
+    budget_checked: bool = False,
 ):
-    """Device-resident 3-axis PLIC advection writing phi_out_w and flux_out_w in VRAM."""
+    """One PLIC substep. Single-phase WY needs <= 1/2 cell inflow and outflow.
+
+    The resident driver enforces this before subcycling. For standalone
+    calls reject an excessive step before computing any clipped CFL.
+    """
     nc = int(nx * ny * nz)
     order = tuple(int(a) for a in axis_order)
     hval = (float(hx), float(hy), float(hz))
@@ -1172,6 +1372,16 @@ def plic_flux_step_device(
     nrm_now = buf["nrm_now"]
     alpha_w = buf["alpha"]
 
+    if void_threshold > 0 and weymouth_yue and not budget_checked:
+        from .void_transport import volume_budget
+        scale = wp.vec3d(*(float(dt)/h for h in hval))
+        if "budget_flag" not in buf:
+            buf["budget_flag"] = wp.zeros(1, dtype=wp.float64, device=_DEV)
+        flag = buf["budget_flag"]
+        flag.zero_()
+        wp.launch(volume_budget, dim=nc, inputs=[*u_comps_w, flag, scale, ny, nz, 1], device=_DEV)
+        if flag.numpy()[0] != 0.:
+            raise ValueError("Single-phase WY volume budget exceeded. Subcycle the step.")
     wp.copy(pcur, phi_in_w, count=nc)
     if weymouth_yue:
         wp.launch(_plic_wy_cref_kernel, dim=nc, inputs=[pcur, c_ref, nc], device=_DEV)
@@ -1185,34 +1395,50 @@ def plic_flux_step_device(
             device=_DEV,
         )
 
-    wp.launch(_interface_normals_kernel, dim=nc,
-              inputs=[pcur, nrm_raw, wp.float64(hval[0]), wp.float64(hval[1]), wp.float64(hval[2]),
-                      int(nx), int(ny), int(nz)],
-              device=_DEV)
-    wp.launch(_plic_canonical_normal_kernel, dim=nc,
-              inputs=[nrm_raw, pcur, nrm_fixed,
-                      wp.float64(hval[0]), wp.float64(hval[1]), wp.float64(hval[2]),
-                      int(nx), int(ny), int(nz)],
-              device=_DEV)
+    if initial_planes is not None and (void_threshold <= 0 or reuse_normals):
+        raise ValueError("Step-start planes require single-phase reconstruction per sweep")
+    if void_threshold > 0 and not reuse_normals:
+        if initial_planes is None:
+            initial_planes = void_plic_planes(pcur, nx, ny, nz, hx, hy, hz, mirror_y, void_threshold)
+    else:
+        wp.launch(_interface_normals_kernel, dim=nc,
+                  inputs=[pcur, nrm_raw, wp.float64(hval[0]), wp.float64(hval[1]), wp.float64(hval[2]),
+                          int(nx), int(ny), int(nz), int(void_threshold > 0.0)],
+                  device=_DEV)
+        wp.launch(_plic_canonical_normal_kernel, dim=nc,
+                  inputs=[nrm_raw, pcur, nrm_fixed,
+                          wp.float64(hval[0]), wp.float64(hval[1]), wp.float64(hval[2]),
+                          int(nx), int(ny), int(nz), int(mirror_y), 0],
+                  device=_DEV)
 
     for step_idx, axis in enumerate(order):
         if (not reuse_normals) and step_idx > 0:
             wp.launch(_interface_normals_kernel, dim=nc,
                       inputs=[pcur, nrm_fixed, wp.float64(hval[0]), wp.float64(hval[1]), wp.float64(hval[2]),
-                              int(nx), int(ny), int(nz)],
+                              int(nx), int(ny), int(nz), int(void_threshold > 0.0)],
                       device=_DEV)
-        wp.launch(_plic_canonical_normal_kernel, dim=nc,
-                  inputs=[nrm_fixed, pcur, nrm_now,
-                          wp.float64(hval[0]), wp.float64(hval[1]), wp.float64(hval[2]),
-                          int(nx), int(ny), int(nz)],
-                  device=_DEV)
-        wp.launch(_plic_alpha_flat_kernel, dim=nc, inputs=[nrm_now, pcur, alpha_w, nc], device=_DEV)
+        if step_idx == 0 and initial_planes is not None:
+            normal, alpha = initial_planes
+        else:
+            wp.launch(_plic_canonical_normal_kernel, dim=nc,
+                      inputs=[nrm_fixed, pcur, nrm_now,
+                              wp.float64(hval[0]), wp.float64(hval[1]), wp.float64(hval[2]),
+                              int(nx), int(ny), int(nz), int(mirror_y), int(void_threshold > 0.0)],
+                      device=_DEV)
+            wp.launch(_plic_alpha_flat_kernel, dim=nc, inputs=[nrm_now, pcur, alpha_w, nc], device=_DEV)
+            normal, alpha = nrm_now, alpha_w
         flux_w = flux_out_w[axis]
         wp.launch(_plic_flux_kernel, dim=buf["fn"][axis],
-                  inputs=[pcur, nrm_now, alpha_w, buf["cfl"][axis], flux_w,
-                          int(axis), int(nx), int(ny), int(nz)],
+                  inputs=[pcur, normal, alpha, buf["cfl"][axis], flux_w,
+                          int(axis), int(nx), int(ny), int(nz), phi_in_w, wp.float64(void_threshold)],
                   device=_DEV)
-        if weymouth_yue:
+        if weymouth_yue and void_threshold > 0.0:
+            from .void_transport import limit_flux, wy_update
+            wp.launch(limit_flux, dim=nc, inputs=[
+                pcur, buf["cfl"][axis], flux_w, axis, ny, nz], device=_DEV)
+            wp.launch(wy_update, dim=nc, inputs=[
+                pcur, flux_w, buf["cfl"][axis], c_ref, out, axis, ny, nz], device=_DEV)
+        elif weymouth_yue:
             wp.launch(_plic_update_axis_wy_kernel, dim=nc,
                       inputs=[pcur, flux_w, buf["cfl"][axis], c_ref, out,
                               int(axis), int(nx), int(ny), int(nz)],
@@ -1224,5 +1450,5 @@ def plic_flux_step_device(
         pcur, out = out, pcur
 
     wp.launch(_plic_copy_clip01_kernel, dim=nc,
-              inputs=[pcur, phi_out_w, nc, 1 if clip_output else 0], device=_DEV)
+              inputs=[pcur, phi_out_w, nc, int(clip_output and not (void_threshold > 0 and weymouth_yue))], device=_DEV)
     return phi_out_w

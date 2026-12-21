@@ -102,7 +102,8 @@ def run_case(name: str, *, half_y: bool, recoil_in_gfm: bool, env_overrides: dic
         T_ref = T0.copy()
         u_ref = tuple(arr.copy() for arr in u0)
         p_ref = p0.copy()
-        T_peak_ref = T0.copy()
+        # Count only metal at the instant the peak occurs.
+        T_peak_ref = np.where(phi0 > 0.5, T0, 0.0)
         diag_ref_list = []
         for s in range(1, n_steps + 1):
             phi_ref, T_ref, fl_ref, u_ref, p_ref, d_ref = coupled_free_surface_step(
@@ -117,7 +118,7 @@ def run_case(name: str, *, half_y: bool, recoil_in_gfm: bool, env_overrides: dic
                 beam_xy=(bx + s * 0.5 * dt, by),
                 pressure=p_ref,
             )
-            T_peak_ref = np.maximum(T_peak_ref, T_ref)
+            np.maximum(T_peak_ref, T_ref, out=T_peak_ref, where=phi_ref > 0.5)
             diag_ref_list.append(d_ref)
 
         # GPU-resident run (lazy diagnostics on intermediate steps!)

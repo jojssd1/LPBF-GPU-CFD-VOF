@@ -43,6 +43,7 @@ from lpbf_ops.raytrace_laser import (  # noqa: E402
 
 def read_lpbf_vtk(vtk_path: Path) -> dict:
     lines = vtk_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    order = "F" if "order=F" in lines[1] else "C"  # old solver snapshots had z fastest
     nx = ny = nz = 0
     origin = np.zeros(3)
     spacing = np.ones(3)
@@ -80,7 +81,7 @@ def read_lpbf_vtk(vtk_path: Path) -> dict:
                 i += 1
             if name in ("phi", "temperature_K", "liquid_fraction"):
                 vals = np.fromstring(" ".join(lines[i : i + n_pts]), sep=" ", count=n_pts)
-                fields[name] = vals.reshape(shape)
+                fields[name] = vals.reshape(shape, order=order)
             i += n_pts
         elif key == "VECTORS":
             i += 1 + n_pts

@@ -50,6 +50,14 @@ if WARP_AVAILABLE:
             c1 = (i * ny + j) * nz + (k + 1)
         face_int[idx] = wp.float64(0.5) * (cell_field[c0] + cell_field[c1])
 
+    @wp.func
+    def _shear_link(a: wp.float64, b: wp.float64) -> wp.float64:
+        # A zero-viscosity void DOF must contribute neither a spring nor
+        # a diagonal penalty. Keep the existing rule for two viscous faces.
+        if a <= wp.float64(0.0) or b <= wp.float64(0.0):
+            return wp.float64(0.0)
+        return wp.float64(0.5) * (a + b)
+
     @wp.kernel
     def _visc_diag_rhs_kernel(rho_int: wp.array(dtype=wp.float64),
                               mu_int: wp.array(dtype=wp.float64),
@@ -81,22 +89,22 @@ if WARP_AVAILABLE:
         # Interior couplings along x (j_dir=0)
         sx = dny * dnz
         if i > 0:
-            d += vhx * wp.float64(0.5) * (mc + mu_int[idx - sx])
+            d += vhx * _shear_link(mc, mu_int[idx - sx])
         if i < dnx - 1:
-            d += vhx * wp.float64(0.5) * (mc + mu_int[idx + sx])
+            d += vhx * _shear_link(mc, mu_int[idx + sx])
 
         # Interior couplings along y (j_dir=1)
         sy = dnz
         if j > 0:
-            d += vhy * wp.float64(0.5) * (mc + mu_int[idx - sy])
+            d += vhy * _shear_link(mc, mu_int[idx - sy])
         if j < dny - 1:
-            d += vhy * wp.float64(0.5) * (mc + mu_int[idx + sy])
+            d += vhy * _shear_link(mc, mu_int[idx + sy])
 
         # Interior couplings along z (j_dir=2)
         if k > 0:
-            d += vhz * wp.float64(0.5) * (mc + mu_int[idx - 1])
+            d += vhz * _shear_link(mc, mu_int[idx - 1])
         if k < dnz - 1:
-            d += vhz * wp.float64(0.5) * (mc + mu_int[idx + 1])
+            d += vhz * _shear_link(mc, mu_int[idx + 1])
 
         # Boundary Dirichlet / symmetry / free-top terms (matches mac_viscous_matrix)
         # x boundaries (dir 0)
@@ -166,17 +174,17 @@ if WARP_AVAILABLE:
         sx = dny * dnz
         sy = dnz
         if i > 0:
-            acc -= vhx * wp.float64(0.5) * (mc + mu_int[idx - sx]) * p[idx - sx]
+            acc -= vhx * _shear_link(mc, mu_int[idx - sx]) * p[idx - sx]
         if i < dnx - 1:
-            acc -= vhx * wp.float64(0.5) * (mc + mu_int[idx + sx]) * p[idx + sx]
+            acc -= vhx * _shear_link(mc, mu_int[idx + sx]) * p[idx + sx]
         if j > 0:
-            acc -= vhy * wp.float64(0.5) * (mc + mu_int[idx - sy]) * p[idx - sy]
+            acc -= vhy * _shear_link(mc, mu_int[idx - sy]) * p[idx - sy]
         if j < dny - 1:
-            acc -= vhy * wp.float64(0.5) * (mc + mu_int[idx + sy]) * p[idx + sy]
+            acc -= vhy * _shear_link(mc, mu_int[idx + sy]) * p[idx + sy]
         if k > 0:
-            acc -= vhz * wp.float64(0.5) * (mc + mu_int[idx - 1]) * p[idx - 1]
+            acc -= vhz * _shear_link(mc, mu_int[idx - 1]) * p[idx - 1]
         if k < dnz - 1:
-            acc -= vhz * wp.float64(0.5) * (mc + mu_int[idx + 1]) * p[idx + 1]
+            acc -= vhz * _shear_link(mc, mu_int[idx + 1]) * p[idx + 1]
         Ap[idx] = acc
 
     _VISC_RED_THREADS = 1024
@@ -530,6 +538,8 @@ def viscous_predict_warp(mesh, velocities, dt: float, rho, mu,
                   device=_DEV)
 
         sc0 = scalars.numpy()
+        if not np.isfinite(sc0[:3]).all() or min(sc0[:2]) < 0:
+            raise FloatingPointError(f"Invalid viscous PCG initial norms on axis {axis}")
         b_norm = float(np.sqrt(max(sc0[0], 0.0)))
         r_norm = float(np.sqrt(max(sc0[1], 0.0)))
         if b_norm <= 1e-300:
@@ -573,7 +583,9 @@ def viscous_predict_warp(mesh, velocities, dt: float, rho, mu,
                               inputs=[scalars], device=_DEV)
                 iters_done += n_sub
                 sc = scalars.numpy()
-                r_sq = float(max(sc[1], 0.0))
+                if not np.isfinite(sc[:3]).all() or sc[1] < 0:
+                    raise FloatingPointError(f"Invalid viscous PCG norms on axis {axis}")
+                r_sq = float(sc[1])
                 rel_res = float(np.sqrt(r_sq)) / b_norm
                 if r_sq <= tol_sq or float(sc[2]) <= 1e-300:
                     break
@@ -684,6 +696,8 @@ def viscous_predict_warp_device(
                   device=_DEV)
 
         sc0 = scalars.numpy()
+        if not np.isfinite(sc0[:3]).all() or min(sc0[:2]) < 0:
+            raise FloatingPointError(f"Invalid viscous PCG initial norms on axis {axis}")
         b_norm = float(np.sqrt(max(sc0[0], 0.0)))
         r_norm = float(np.sqrt(max(sc0[1], 0.0)))
         if b_norm <= 1e-300:
@@ -766,11 +780,15 @@ def viscous_predict_warp_device(
                                   inputs=[scalars], device=_DEV)
                 iters_done += n_sub
                 sc = scalars.numpy()
-                r_sq = float(max(sc[1], 0.0))
+                if not np.isfinite(sc[:3]).all() or sc[1] < 0:
+                    raise FloatingPointError(f"Invalid viscous PCG norms on axis {axis}")
+                r_sq = float(sc[1])
                 rel_res = float(np.sqrt(r_sq)) / b_norm
                 if r_sq <= tol_sq or float(sc[2]) <= 1e-300:
                     break
 
+        if not np.isfinite(rel_res) or rel_res > rtol:
+            raise RuntimeError(f"Viscous PCG failed on axis {axis} after {iters_done} iterations, residual={rel_res:.3e}, tol={rtol:.3e}")
         # Scatter updated interior velocity directly back to u_f_w on GPU
         wp.launch(_visc_scatter_f64_kernel, dim=n_unk,
                   inputs=[x_w, idx_a, u_f_w, n_unk], device=_DEV)

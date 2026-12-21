@@ -32,6 +32,7 @@ Z_OFFSET_UM = 180.0
 def load_legacy_vtk_structured_points(vtk_path: Path) -> dict:
     """Fast reader for our run_coupled_case.py ASCII legacy STRUCTURED_POINTS VTK files."""
     lines = vtk_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    order = "F" if "order=F" in lines[1] else "C"  # old solver snapshots had z fastest
     nx = ny = nz = 0
     dx = dy = dz = 0.0
     scalars: dict[str, np.ndarray] = {}
@@ -55,8 +56,7 @@ def load_legacy_vtk_structured_points(vtk_path: Path) -> dict:
                 if s:
                     vals.extend(float(tok) for tok in s.split())
                 i += 1
-            # run_coupled_case.py writes .ravel() in C order (k fastest, then j, then i)
-            arr = np.array(vals[:need], dtype=np.float64).reshape((nx, ny, nz), order="C")
+            arr = np.array(vals[:need], dtype=np.float64).reshape((nx, ny, nz), order=order)
             scalars[name] = arr
             continue
         i += 1

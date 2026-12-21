@@ -51,7 +51,9 @@ def incidence_cos(normal, beam_dir):
 
 
 def read_temp_optics_config() -> dict:
-    """Read temperature-dependent optical constants and plume attenuation env flags."""
+    """Keep metal optics active, but ignore all plume controls in single-phase void."""
+    from .void_mode import void_mode
+    single = void_mode()
     enabled = os.environ.get("LPBF_OPT_TEMP_DRUDE", "0").strip().lower() not in (
         "", "0", "false", "no", "off"
     )
@@ -63,10 +65,10 @@ def read_temp_optics_config() -> dict:
         "n_hot": float(os.environ.get("LPBF_OPT_N_HOT", "3.5")),
         "k_solid": float(os.environ.get("LPBF_OPT_K_SOLID", "5.2")),
         "k_hot": float(os.environ.get("LPBF_OPT_K_HOT", "3.0")),
-        "plume_atten": max(0.0, float(os.environ.get("LPBF_PLUME_ATTEN_M", "0.0"))),
-        "plume_t_min": float(os.environ.get("LPBF_PLUME_T_MIN", "2200.0")),
-        "plume_pevap_lo": max(0.0, float(os.environ.get("LPBF_PLUME_PEVAP_LO", "0.0"))),
-        "plume_pevap_hi": max(0.0, float(os.environ.get("LPBF_PLUME_PEVAP_HI", "0.0"))),
+        "plume_atten": 0.0 if single else max(0.0, float(os.environ.get("LPBF_PLUME_ATTEN_M", "0.0"))),
+        "plume_t_min": 0.0 if single else float(os.environ.get("LPBF_PLUME_T_MIN", "2200.0")),
+        "plume_pevap_lo": 0.0 if single else max(0.0, float(os.environ.get("LPBF_PLUME_PEVAP_LO", "0.0"))),
+        "plume_pevap_hi": 0.0 if single else max(0.0, float(os.environ.get("LPBF_PLUME_PEVAP_HI", "0.0"))),
     }
 
 

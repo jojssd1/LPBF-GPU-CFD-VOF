@@ -43,6 +43,14 @@ except Exception:
     WARP_AVAILABLE = False
 
 
+# Scheduling thresholds only. After the last compaction, a single pass
+# drains every remaining branch up to the user's original bounce limit.
+_COMPACT_MIN_RAYS = 16384
+_COMPACT_MIN_LIVE = 8192
+_COMPACT_PASSES = 16
+_RAY_CAPACITY_BLOCK = 16384
+
+
 def _normalize_precision(precision: str) -> str:
     p = str(precision).strip().lower()
     if p in ("fp64", "float64", "double", "64"):
@@ -116,6 +124,8 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
     eps_nrm = ft(1.0e-30) if prec == "fp64" else ft(1.0e-12)
     eps_dv = ft(1.0e-14) if prec == "fp64" else ft(1.0e-7)
     tol_vol = ft(5.0e-15) if prec == "fp64" else ft(1.0e-6)
+    four_pi = ft(4.0*np.pi)
+    ray_eps = ft(1.0e-10) if prec == "fp64" else ft(5.0e-5)
     n_bisect = 52 if prec == "fp64" else 24
 
     @wp.func
@@ -331,6 +341,310 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
             nrm = wp.length(n)
         return n / wp.max(nrm, eps_nrm)
 
+    # PLIC planes live in cell coordinates. The gradient below is in
+    # physical coordinates, so dot(gradient, direction) has units 1/m.
+    @wp.func
+    def wp_plane_at(pos: vt, i: int, j: int, k: int, ny: int, nz: int,
+                    dx: ft, dy: ft, dz: ft, ph: ft,
+                    normal: wp.array(dtype=wp.float64), alpha: wp.array(dtype=wp.float64)):
+        q = (i * ny + j) * nz + k
+        m = vt(ft(normal[3*q]), ft(normal[3*q+1]), ft(normal[3*q+2]))
+        a = ft(alpha[q])
+        if wp.dot(m, m) < eps_nrm:
+            # No gradient: volume-matched horizontal slab (z is up).
+            m = vt(ft(0.0), ft(0.0), ft(1.0))
+            a = ph
+        r = vt(pos[0]/dx - ft(i), pos[1]/dy - ft(j), pos[2]/dz - ft(k))
+        return wp.dot(m, r) - a, vt(m[0]/dx, m[1]/dy, m[2]/dz)
+
+    @wp.func
+    def wp_sample_weight(mode: int, pos: vt, i: int, j: int, k: int, ny: int, nz: int,
+                         dx: ft, dy: ft, dz: ft, ph: ft,
+                         normal: wp.array(dtype=wp.float64), alpha: wp.array(dtype=wp.float64)) -> ft:
+        if mode == 0:
+            if ph >= ft(0.5):
+                return ph
+            return ft(0.0)
+        if ph <= ft(0.0):
+            return ft(0.0)
+        if ph < ft(1.0):
+            f, grad = wp_plane_at(pos, i, j, k, ny, nz, dx, dy, dz, ph, normal, alpha)
+            if f > ft(0.0):
+                return ft(0.0)
+        # Volume-weighted deposition within the metal part of a cut cell.
+        return ph
+
+    @wp.func
+    def wp_face_distance(x: ft, u: ft, i: int, h: ft) -> ft:
+        if u > ft(0.0):
+            return wp.max(ft(0.0), (ft(i+1)*h - x)/u)
+        if u < ft(0.0):
+            return wp.max(ft(0.0), (ft(i)*h - x)/u)
+        return ft(1.0e30)
+
+    from .vof_warp import _void_box_edge
+
+    @wp.func
+    def wp_box_interval(pos: vt, d: vt, i: int, j: int, k: int, dx: ft, dy: ft, dz: ft,
+                        edge: ft, length: ft):
+        # Intersect the same centred box used by the thermal surface integral.
+        centre = vt((ft(i)+ft(0.5))*dx, (ft(j)+ft(0.5))*dy, (ft(k)+ft(0.5))*dz)
+        delta = pos-centre
+        radius = vt(dx, dy, dz)*(ft(0.5)*edge)
+        lo = ft(0.)
+        hi = length
+        face = -d
+        for axis in range(3):
+            if d[axis] == ft(0.):
+                if wp.abs(delta[axis]) > radius[axis]:
+                    hi = ft(-1.)
+            else:
+                u = (-radius[axis]-delta[axis])/d[axis]
+                v = (radius[axis]-delta[axis])/d[axis]
+                near = wp.min(u,v)
+                hi = wp.min(hi,wp.max(u,v))
+                if near >= lo:
+                    lo = near
+                    face = vt(ft(0.),ft(0.),ft(0.))
+                    face[axis] = -wp.sign(d[axis])
+        return lo, hi, face
+
+    @wp.func
+    def wp_walk_plic(pos0: vt, dir0: vt, phi: wp.array3d(dtype=ft),
+                     normal: wp.array(dtype=wp.float64), alpha: wp.array(dtype=wp.float64),
+                     dx: ft, dy: ft, dz: ft, nx: int, ny: int, nz: int, mirror: int):
+        # Single-phase void has no vapor field. Traverse geometry only.
+        # Traverse every intersected cell once per straight segment. Track
+        # integer indices explicitly, including ties at edges and corners.
+        pos = pos0
+        d = dir0
+        hit = int(0)
+        i = int(wp.floor(pos[0]/dx))
+        j = int(wp.floor(pos[1]/dy))
+        k = int(wp.floor(pos[2]/dz))
+        if k == nz and pos[2] <= ft(nz)*dz and d[2] < ft(0.0):
+            k = nz-1
+        entry = -d
+        for it in range(nx + 2*ny + nz + 8):
+            if i < 0 or i >= nx or j < 0 or j >= ny or k < 0 or k >= nz:
+                break
+            tx = wp_face_distance(pos[0], d[0], i, dx)
+            ty = wp_face_distance(pos[1], d[1], j, dy)
+            tz = wp_face_distance(pos[2], d[2], k, dz)
+            length = wp.min(tx, wp.min(ty, tz))
+            ph = phi[i, j, k]
+            if length > ft(0.0) and ph > ft(0.0):
+                # A full cell or an exposed face between discontinuous
+                # reconstructions has its first metal point at the entry.
+                if ph >= ft(1.0):
+                    hit = int(1)
+                    length = ft(0.0)
+                elif _void_box_edge((i*ny+j)*nz+k, normal, alpha) > wp.float64(0.):
+                    edge = ft(alpha[(i*ny+j)*nz+k])
+                    lo, hi, face = wp_box_interval(pos, d, i, j, k, dx, dy, dz, edge, length)
+                    if hi > lo:
+                        hit = int(1)
+                        entry = face
+                        length = lo
+                else:
+                    f, grad = wp_plane_at(pos, i, j, k, ny, nz, dx, dy, dz, ph, normal, alpha)
+                    slope = wp.dot(grad, d)
+                    if f < ft(0.0):
+                        hit = int(1)
+                        length = ft(0.0)
+                    elif slope < ft(0.0) and f < -slope * length:
+                        hit = int(1)
+                        length = -f / slope
+                        entry = wp.normalize(grad)
+            pos = pos + d * length
+            if hit == 1:
+                break
+            if tx == length:
+                sx = int(1)
+                if d[0] < ft(0.0):
+                    sx = -1
+                i += sx
+                entry = vt(-ft(sx), ft(0.0), ft(0.0))
+            if ty == length:
+                sy = int(1)
+                if d[1] < ft(0.0):
+                    sy = -1
+                j += sy
+                entry = vt(ft(0.0), -ft(sy), ft(0.0))
+                if j < 0 and mirror == 1:
+                    j = 0
+                    pos = vt(pos[0], ft(0.0), pos[2])
+                    d = vt(d[0], -d[1], d[2])
+                    entry = vt(ft(0.0), -ft(1.0), ft(0.0))
+            if tz == length:
+                sz = int(1)
+                if d[2] < ft(0.0):
+                    sz = -1
+                k += sz
+                entry = vt(ft(0.0), ft(0.0), -ft(sz))
+        return hit, i, j, k, pos, d, entry
+
+    @wp.func
+    def wp_deposit(power: wp.array3d(dtype=ft), units: wp.array3d(dtype=wp.uint64),
+                   scale: wp.float64, i: int, j: int, k: int, value: ft):
+        if scale > wp.float64(0.0):
+            # Exact integer addition is independent of GPU scheduling.
+            count = wp.uint64(wp.float64(value) * scale + wp.float64(0.5))
+            wp.atomic_add(units, i, j, k, count)
+        else:
+            wp.atomic_add(power, i, j, k, value)
+
+    from .vof_warp import _void_aperture
+
+    @wp.func
+    def wp_shadow(q: int, d: vt, dx: ft, dy: ft, dz: ft,
+                  m: wp.array(dtype=wp.float64), a: wp.array(dtype=wp.float64),
+                  apertures: wp.array(dtype=vt)):
+        # Orthographic shadow of the convex cut-cell polyhedron:
+        # half the absolute projected areas of the six faces and the cut.
+        edge = ft(_void_box_edge(q, m, a))
+        if edge > ft(0.):
+            return edge*edge*(wp.abs(d[0])*dy*dz + wp.abs(d[1])*dx*dz + wp.abs(d[2])*dx*dy)
+        faces = ft(0.0)
+        cut = ft(0.0)
+        for axis in range(3):
+            lo = apertures[2*q][axis]
+            hi = apertures[2*q+1][axis]
+            da = dx*dy
+            if axis == 0:
+                da = dy*dz
+            elif axis == 1:
+                da = dx*dz
+            faces += wp.abs(d[axis])*(lo+hi)*da
+            cut += d[axis]*(lo-hi)*da
+        return ft(0.5)*(faces+wp.abs(cut))
+
+    @wp.kernel
+    def wp_cache_apertures(p: wp.array(dtype=wp.float64), m: wp.array(dtype=wp.float64),
+                           a: wp.array(dtype=wp.float64), apertures: wp.array(dtype=vt)):
+        # Geometry changes every step, but is common to all rays and bounces.
+        q = wp.tid()
+        if ft(p[q]) > ft(0.) and ft(p[q]) < ft(1.):
+            for side in range(2):
+                apertures[2*q+side] = vt(ft(_void_aperture(q, 0, side, p, m, a)),
+                                          ft(_void_aperture(q, 1, side, p, m, a)),
+                                          ft(_void_aperture(q, 2, side, p, m, a)))
+
+    @wp.func
+    def wp_metal_segment(pos0: vt, d0: vt, i0: int, j0: int, k0: int,
+                         phi: wp.array3d(dtype=ft), m: wp.array(dtype=wp.float64),
+                         a: wp.array(dtype=wp.float64), nx: int, ny: int, nz: int,
+                         dx: ft, dy: ft, dz: ft, mirror: int, ell: ft, watts: ft,
+                         power: wp.array3d(dtype=ft), units: wp.array3d(dtype=wp.uint64),
+                         scale: wp.float64, stop_depth: ft):
+        # First pass measures contiguous metal. Second integrates exp(-s/ell)
+        # exactly over each interval. No sampling across a gas gap.
+        i = i0
+        j = j0
+        k = k0
+        pos = pos0
+        d = d0
+        depth = ft(0.0)
+        attenuation = ft(1.0)
+        for it in range(nx + 2*ny + nz + 8):
+            if i < 0 or i >= nx or j < 0 or j >= ny or k < 0 or k >= nz:
+                break
+            ph = phi[i,j,k]
+            if ph <= ft(0.0):
+                break
+            tx = wp_face_distance(pos[0], d[0], i, dx)
+            ty = wp_face_distance(pos[1], d[1], j, dy)
+            tz = wp_face_distance(pos[2], d[2], k, dz)
+            step = wp.min(tx, wp.min(ty, tz))
+            length = step
+            edge = ft(0.)
+            if ph < ft(1.):
+                edge = ft(_void_box_edge((i*ny+j)*nz+k, m, a))
+            if ph < ft(1.) and edge > ft(0.):
+                lo, hi, face = wp_box_interval(pos, d, i, j, k, dx, dy, dz, edge, step)
+                if lo > ray_eps*wp.min(dx, wp.min(dy,dz)) or hi <= lo:
+                    break
+                length = hi
+            elif ph < ft(1.0):
+                f, grad = wp_plane_at(pos, i, j, k, ny, nz, dx, dy, dz, ph, m, a)
+                if f > ray_eps:
+                    break
+                slope = wp.dot(grad, d)
+                if slope > ft(0.0):
+                    length = wp.min(step, wp.max(ft(0.0), -f / slope))
+            if watts > ft(0.0) and length > ft(0.0):
+                remaining = wp.exp(-(depth+length)/ell)
+                frac = attenuation - remaining
+                attenuation = remaining
+                wp_deposit(power, units, scale, i, j, k, watts * frac)
+                # No following cell can round to a nonzero integer deposit.
+                if wp.float64(remaining)*wp.float64(watts)*scale < wp.float64(0.25):
+                    break
+            depth += length
+            if stop_depth > ft(0.) and depth >= stop_depth:
+                break
+            pos = pos + d*length
+            if length < step:
+                break
+            if tx == step:
+                if d[0] > ft(0.0):
+                    i += 1
+                else:
+                    i -= 1
+            if ty == step:
+                if d[1] > ft(0.0):
+                    j += 1
+                else:
+                    j -= 1
+                if j < 0 and mirror == 1:
+                    j = 0
+                    pos = vt(pos[0], ft(0.0), pos[2])
+                    d = vt(d[0], -d[1], d[2])
+            if tz == step:
+                if d[2] > ft(0.0):
+                    k += 1
+                else:
+                    k -= 1
+        return depth, pos, d
+
+    @wp.func
+    def wp_film_pol(x: ft, y: ft, u: ft, v: ft, er: ft, ei: ft, decay: ft):
+        # r = ((x+iy)-(u+iv))/((x+iy)+(u+iv)), e = exp(2i delta).
+        den = (x+u)*(x+u)+(y+v)*(y+v)
+        rr = (x*x+y*y-u*u-v*v)/den
+        ri = ft(2.0)*(y*u-x*v)/den
+        ar = rr*rr-ri*ri
+        ai = ft(2.0)*rr*ri
+        dr = ft(1.0)-ar*er+ai*ei
+        di = ar*ei+ai*er
+        norm = wp.max(eps_nrm, dr*dr+di*di)
+        refl = (rr*rr+ri*ri)*((ft(1.0)-er)*(ft(1.0)-er)+ei*ei)/norm
+        trans = ((ft(1.0)-ar)*(ft(1.0)-ar)+ai*ai)*decay/norm
+        return refl, trans
+
+    @wp.func
+    def wp_film_rt(ct: ft, n: ft, k: ft, depth: ft, wavelength: ft):
+        # Locally parallel slab of complex index n+ik in gas on both sides.
+        # For optically thick metal this reduces to semi-infinite Fresnel.
+        if depth <= ft(0.0):
+            return ft(0.0), ft(1.0)
+        if ct <= ft(1.e-6):
+            return ft(1.0), ft(0.0)
+        re = n*n-k*k
+        im = ft(2.0)*n*k
+        a = re - (ft(1.0)-ct*ct)
+        mag = wp.sqrt(a*a+im*im)
+        u = wp.sqrt(wp.max(ft(0.0), ft(0.5)*(mag+a)))
+        v = wp.sqrt(wp.max(ft(0.0), ft(0.5)*(mag-a)))
+        phase = four_pi*depth/wavelength
+        decay = wp.exp(-phase*v)
+        er = decay*wp.cos(phase*u)
+        ei = decay*wp.sin(phase*u)
+        rs, ts = wp_film_pol(ct, ft(0.0), u, v, er, ei, decay)
+        rp, tp = wp_film_pol(re*ct, im*ct, u, v, er, ei, decay)
+        tr = wp.clamp(ft(0.5)*(ts+tp), ft(0.0), ft(1.0))
+        return wp.clamp(ft(0.5)*(rs+rp), ft(0.0), ft(1.0)-tr), tr
+
     @wp.kernel
     def wp_trace_keyhole_rays_kernel(
         origins: wp.array(dtype=vt),
@@ -358,6 +672,9 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
         max_bounces: int,
         min_power_frac: ft,
         beer_lambert_ell: ft,
+        wavelength: ft,
+        patch_xy: ft,
+        apertures: wp.array(dtype=vt),
         y_symmetry: int,
         temp_field: wp.array3d(dtype=ft),
         use_temp_optics: int,
@@ -367,10 +684,29 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
         n_hot_opt: ft,
         k_sol_opt: ft,
         k_hot_opt: ft,
+        rho_table: wp.array(dtype=wp.float64),
+        rho_nodes: int,
+        plasma_ratio2: wp.float64,
+        collision_per_rho: wp.float64,
         plume_atten: ft,
         plume_t_min: ft,
+        use_plic: int,
+        plane_n: wp.array(dtype=wp.float64),
+        plane_a: wp.array(dtype=wp.float64),
+        pending: wp.array2d(dtype=vt),
+        totals: wp.array(dtype=wp.float64),
+        units: wp.array3d(dtype=wp.uint64),
+        scale: wp.float64,
+        active_ids: wp.array(dtype=int),
+        next_ids: wp.array(dtype=int),
+        next_size: wp.array(dtype=int),
+        saved_straight: wp.array(dtype=int),
+        resume: int,
+        compact: int,
     ):
         tid = wp.tid()
+        if resume != 0:
+            tid = active_ids[tid]
         pos = origins[tid]
         d = dirs[tid]
         p_init = powers[tid]
@@ -395,43 +731,93 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
         last_hi = int(0)
         last_hj = int(0)
         last_hk = int(0)
-        while bounce < max_bounces and p_rem > p_cut:
+        # Depth-first ray splitting. Each level can defer one reflection.
+        stack = int(0)
+        escaped = ft(0.0)
+        deepest = int(0)
+        straight_steps = int(0)
+        if resume != 0:
+            pos = pending[3*max_bounces+1, tid]
+            d = pending[3*max_bounces+2, tid]
+            p_first = first_bounce_out[tid]
+            p_multi = multi_bounce_out[tid]
+            escaped = escaped_out[tid]
+            deepest = bounces_out[tid]
+            saved = pending[3*max_bounces, tid]
+            p_rem = saved[0]
+            bounce = int(saved[1])
+            stack = int(saved[2])
+            straight_steps = saved_straight[tid]
+        visited = int(0)
+        while (bounce < max_bounces and p_rem > p_cut) or stack > 0:
+            # Keep one live thread per input ray. Compact survivors before
+            # the next pass, preserving their individual DFS stacks.
+            if compact != 0 and visited != 0:
+                index = wp.atomic_add(next_size, 0, 1)
+                next_ids[index] = tid
+                pending[3*max_bounces+1, tid] = pos
+                pending[3*max_bounces+2, tid] = d
+                pending[3*max_bounces, tid] = vt(p_rem, ft(bounce), ft(stack))
+                first_bounce_out[tid] = p_first
+                multi_bounce_out[tid] = p_multi
+                escaped_out[tid] = escaped
+                bounces_out[tid] = deepest
+                saved_straight[tid] = straight_steps
+                return
+            visited = int(1)
+            if bounce >= max_bounces or p_rem <= p_cut:
+                stack -= 1
+                pos = pending[stack*3, tid]
+                d = pending[stack*3+1, tid]
+                saved = pending[stack*3+2, tid]
+                p_rem = saved[0]
+                bounce = int(saved[1])
+                straight_steps = int(0)
             hit = int(0)
             hit_i = int(0)
             hit_j = int(0)
             hit_k = int(0)
             hit_pos = pos
-            for _ in range(max_steps):
-                if y_symmetry == 1 and pos[1] < ft(0.0):
-                    pos = vt(pos[0], -pos[1], pos[2])
-                    d = vt(d[0], -d[1], d[2])
-                if (pos[0] <= ft(0.0) or pos[0] >= lx or
-                        (y_symmetry == 0 and pos[1] <= ft(0.0)) or pos[1] >= ly or
-                        pos[2] <= ft(0.0) or pos[2] >= lz):
-                    break
-                ix = wp.clamp(int(pos[0] / dx), 0, nx - 1)
-                iy = wp.clamp(int(pos[1] / dy), 0, ny - 1)
-                iz = wp.clamp(int(pos[2] / dz), 0, nz - 1)
-                cell_phi = phi[ix, iy, iz]
-                if cell_phi >= iso_phi:
-                    denom = wp.max(cell_phi - prev_phi, ft(1.0e-12))
-                    frac = wp.clamp((iso_phi - prev_phi) / denom, ft(0.0), ft(1.0))
-                    hit_pos = pos - (ft(1.0) - frac) * step_ds * d
-                    hit = int(1)
-                    hit_i = ix
-                    hit_j = iy
-                    hit_k = iz
-                    break
-                if plume_atten > ft(0.0) and p_rem > p_cut:
-                    t_gas = temp_field[ix, iy, iz]
-                    if t_gas > plume_t_min:
-                        dp_plume = p_rem * (ft(1.0) - wp.exp(-plume_atten * step_ds))
-                        p_plume_carry += dp_plume
-                        p_rem -= dp_plume
-                prev_phi = cell_phi
-                pos = pos + d * step_ds
+            surface_n = -d
+            if use_plic != 0:
+                hit, hit_i, hit_j, hit_k, hit_pos, d, surface_n = wp_walk_plic(
+                    pos, d, phi, plane_n, plane_a, dx, dy, dz, nx, ny, nz, y_symmetry)
+            else:
+                for _ in range(max_steps):
+                    if y_symmetry == 1 and pos[1] < ft(0.0):
+                        pos = vt(pos[0], -pos[1], pos[2])
+                        d = vt(d[0], -d[1], d[2])
+                    if (pos[0] <= ft(0.0) or pos[0] >= lx or
+                            (y_symmetry == 0 and pos[1] <= ft(0.0)) or pos[1] >= ly or
+                            pos[2] <= ft(0.0) or pos[2] >= lz):
+                        break
+                    ix = wp.clamp(int(pos[0] / dx), 0, nx - 1)
+                    iy = wp.clamp(int(pos[1] / dy), 0, ny - 1)
+                    iz = wp.clamp(int(pos[2] / dz), 0, nz - 1)
+                    cell_phi = phi[ix, iy, iz]
+                    if cell_phi >= iso_phi:
+                        denom = wp.max(cell_phi - prev_phi, ft(1.0e-12))
+                        frac = wp.clamp((iso_phi - prev_phi) / denom, ft(0.0), ft(1.0))
+                        hit_pos = pos - (ft(1.0) - frac) * step_ds * d
+                        hit = int(1)
+                        hit_i = ix
+                        hit_j = iy
+                        hit_k = iz
+                        break
+                    if plume_atten > ft(0.0) and p_rem > p_cut:
+                        t_gas = temp_field[ix, iy, iz]
+                        if t_gas > plume_t_min:
+                            dp_plume = p_rem * (ft(1.0) - wp.exp(-plume_atten * step_ds))
+                            p_plume_carry += dp_plume
+                            p_rem -= dp_plume
+                    prev_phi = cell_phi
+                    pos = pos + d * step_ds
 
             if hit == 0:
+                if use_plic != 0:
+                    escaped += p_rem
+                    p_rem = ft(0.0)
+                    continue
                 escaped_flag = int(1)
                 p_plume_esc = p_plume_esc + p_plume_carry
                 p_rem = p_rem + p_plume_carry
@@ -448,19 +834,22 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                 p_plume_hit = p_plume_carry
                 p_plume_carry = ft(0.0)
 
-            n_out = wp_trilinear_outward_normal(
-                normals, hit_pos, dx, dy, dz, nx, ny, nz,
-                hit_i, hit_j, hit_k, y_symmetry,
-            )
-            cos_th = -wp.dot(d, n_out)
-            if cos_th <= ft(0.0):
-                n_cell = normals[hit_i, hit_j, hit_k]
-                cos_cell = -wp.dot(d, n_cell)
-                if cos_cell > ft(0.0):
-                    n_out = n_cell
-                    cos_th = cos_cell
-                else:
-                    cos_th = ft(1.0e-4)
+            n_out = surface_n
+            cos_th = wp.clamp(-wp.dot(d, n_out), ft(0.0), ft(1.0))
+            if use_plic == 0:
+                n_out = wp_trilinear_outward_normal(
+                    normals, hit_pos, dx, dy, dz, nx, ny, nz,
+                    hit_i, hit_j, hit_k, y_symmetry,
+                )
+                cos_th = -wp.dot(d, n_out)
+                if cos_th <= ft(0.0):
+                    n_cell = normals[hit_i, hit_j, hit_k]
+                    cos_cell = -wp.dot(d, n_cell)
+                    if cos_cell > ft(0.0):
+                        n_out = n_cell
+                        cos_th = cos_cell
+                    else:
+                        cos_th = ft(1.0e-4)
             fl_h = wp.clamp(fl_field[hit_i, hit_j, hit_k], ft(0.0), ft(1.0))
             n_eff = n_refract
             k_eff = k_solid + fl_h * (k_extinct - k_solid)
@@ -470,14 +859,76 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                 s_t = wp.clamp((t_cell - t_sol_opt) / denom_t, ft(0.0), ft(1.0))
                 n_eff = n_sol_opt + s_t * (n_hot_opt - n_sol_opt)
                 k_eff = k_sol_opt + s_t * (k_hot_opt - k_sol_opt)
+            elif use_temp_optics == 2:
+                # Linear interpolation of electrical resistivity, constant
+                # endpoint extrapolation. Evaluate Drude at each actual hit.
+                dr_tk = wp.float64(temp_field[hit_i, hit_j, hit_k])
+                dr_j = int(0)
+                while dr_j+2 < rho_nodes and dr_tk > rho_table[2*dr_j+2]:
+                    dr_j += 1
+                dr_w = wp.clamp((dr_tk-rho_table[2*dr_j])/(rho_table[2*dr_j+2]-rho_table[2*dr_j]),
+                             wp.float64(0.), wp.float64(1.))
+                dr_rho = rho_table[2*dr_j+1]+dr_w*(rho_table[2*dr_j+3]-rho_table[2*dr_j+1])
+                dr_ratio = collision_per_rho*dr_rho
+                dr_frac = plasma_ratio2/(wp.float64(1.)+dr_ratio*dr_ratio)
+                dr_er = wp.float64(1.)-dr_frac
+                dr_ei = dr_ratio*dr_frac
+                dr_mag = wp.sqrt(dr_er*dr_er+dr_ei*dr_ei)
+                dr_big = wp.sqrt(wp.float64(.5)*(dr_mag+wp.abs(dr_er)))
+                dr_small = wp.float64(.5)*dr_ei/dr_big
+                n_eff = ft(dr_big)
+                k_eff = ft(dr_small)
+                if dr_er < wp.float64(0.):
+                    n_eff = ft(dr_small)
+                    k_eff = ft(dr_big)
             alpha_abs = wp_fresnel_absorptivity(cos_th, n_eff, k_eff)
             p_abs = p_rem * alpha_abs
             p_dep = p_abs + p_plume_hit
-            if beer_lambert_ell > ft(0.0):
+            coverage = ft(1.0)
+            bypass = int(0)
+            if use_plic != 0:
+                # Stop the normal thickness query only once the film decay
+                # underflows and 1-exp(-depth/ell) rounds to one. For
+                # 1 <= k <= 10 and 0 <= n <= 10, Im(sqrt(N^2-sin^2)) >= k.
+                # The transmitted ray below must still find the true exit.
+                stop_depth = ft(0.)
+                if k_eff >= ft(1.) and k_eff <= ft(10.) and n_eff >= ft(0.) and n_eff <= ft(10.):
+                    stop_depth = wp.max(ft(40.)*beer_lambert_ell, ft(70.)*wavelength/k_eff)
+                depth, end_pos, end_dir = wp_metal_segment(
+                    hit_pos, -n_out, hit_i, hit_j, hit_k, phi, plane_n, plane_a,
+                    nx, ny, nz, dx, dy, dz, y_symmetry, beer_lambert_ell, ft(0.0),
+                    power_out, units, scale, stop_depth)
+                reflect, transmit = wp_film_rt(cos_th, n_eff, k_eff, depth, wavelength)
+                # A quadrature point cannot intercept more than the
+                # projected area of the entire donor. This bound does not
+                # estimate the exact overlap of two arbitrary polygons.
+                fill = ft(1.0)
+                footprint = patch_xy*wp.abs(dirs[tid][2])
+                if footprint > ft(0.0) and phi[hit_i,hit_j,hit_k] < ft(1.0):
+                    q = (hit_i*ny+hit_j)*nz+hit_k
+                    shadow = wp_shadow(q, d, dx, dy, dz, plane_n, plane_a, apertures)
+                    fill = wp.min(ft(1.0), shadow/footprint)
+                if ft(1.0)-fill > fill*transmit:
+                    bypass = int(1)
+                coverage = fill*(ft(1.0)-transmit)
+                p_abs = p_rem * wp.max(ft(0.0), coverage - fill*reflect)
+                p_dep = p_abs
+                integral = ft(0.0)
+                if beer_lambert_ell > ft(0.0):
+                    integral = ft(1.0)-wp.exp(-depth/beer_lambert_ell)
+                if integral > ft(0.0) and p_dep > ft(0.0):
+                    deposited_depth, last_pos, last_dir = wp_metal_segment(
+                        hit_pos, -n_out, hit_i, hit_j, hit_k, phi, plane_n, plane_a,
+                        nx, ny, nz, dx, dy, dz, y_symmetry, beer_lambert_ell, p_dep/integral,
+                        power_out, units, scale, ft(0.))
+                else:
+                    wp_deposit(power_out, units, scale, hit_i, hit_j, hit_k, p_dep)
+            elif beer_lambert_ell > ft(0.0):
                 ds_dep = ft(0.5) * beer_lambert_ell
+                offset = ft(0.5)
                 w_sum = ft(0.0)
                 for m in range(8):
-                    s_m = (ft(m) + ft(0.5)) * ds_dep
+                    s_m = (ft(m) + offset) * ds_dep
                     qpos = hit_pos - n_out * s_m
                     if (qpos[0] >= ft(0.0) and qpos[0] < lx and
                             qpos[1] >= ft(0.0) and qpos[1] < ly and
@@ -486,12 +937,14 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                         sy = wp.clamp(int(qpos[1] / dy), 0, ny - 1)
                         sz = wp.clamp(int(qpos[2] / dz), 0, nz - 1)
                         ph_s = phi[sx, sy, sz]
-                        if ph_s >= ft(0.5):
-                            w_sum += wp.exp(-s_m / beer_lambert_ell) * ph_s
+                        weight = wp_sample_weight(use_plic, qpos, sx, sy, sz, ny, nz, dx, dy, dz,
+                                                  ph_s, plane_n, plane_a)
+                        if weight > ft(0.0):
+                            w_sum += wp.exp(-s_m / beer_lambert_ell) * weight
                 if w_sum > ft(1.0e-12):
                     inv_w = p_dep / w_sum
                     for m in range(8):
-                        s_m = (ft(m) + ft(0.5)) * ds_dep
+                        s_m = (ft(m) + offset) * ds_dep
                         qpos = hit_pos - n_out * s_m
                         if (qpos[0] >= ft(0.0) and qpos[0] < lx and
                                 qpos[1] >= ft(0.0) and qpos[1] < ly and
@@ -500,37 +953,90 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                             sy = wp.clamp(int(qpos[1] / dy), 0, ny - 1)
                             sz = wp.clamp(int(qpos[2] / dz), 0, nz - 1)
                             ph_s = phi[sx, sy, sz]
-                            if ph_s >= ft(0.5):
-                                wp.atomic_add(power_out, sx, sy, sz,
-                                              wp.exp(-s_m / beer_lambert_ell) * ph_s * inv_w)
+                            weight = wp_sample_weight(use_plic, qpos, sx, sy, sz, ny, nz, dx, dy, dz,
+                                                      ph_s, plane_n, plane_a)
+                            if weight > ft(0.0):
+                                wp_deposit(power_out, units, scale, sx, sy, sz,
+                                              wp.exp(-s_m / beer_lambert_ell) * weight * inv_w)
                 else:
-                    wp.atomic_add(power_out, hit_i, hit_j, hit_k, p_dep)
+                    wp_deposit(power_out, units, scale, hit_i, hit_j, hit_k, p_dep)
             else:
-                wp.atomic_add(power_out, hit_i, hit_j, hit_k, p_dep)
+                wp_deposit(power_out, units, scale, hit_i, hit_j, hit_k, p_dep)
 
-            if bounce == 0:
+            if bounce == 0 and straight_steps == 0:
                 p_first += p_dep
             else:
                 p_multi += p_dep
 
-            p_rem -= p_abs
             bounce += 1
-            d = wp.normalize(d + ft(2.0) * cos_th * n_out)
-            pos = hit_pos + (ft(17.0) / ft(20.0)) * h_min * n_out + (ft(7.0) / ft(20.0)) * h_min * d
+            if use_plic != 0:
+                deepest = wp.max(deepest, bounce)
+                reflected = wp.normalize(d + ft(2.0) * cos_th * n_out)
+                rpos = hit_pos + ray_eps * h_min * (n_out + reflected)
+                pr = wp.max(ft(0.0), p_rem * coverage - p_abs)
+                pt = p_rem * (ft(1.0) - coverage)
+                # Fold sub-cutoff branches into the larger outgoing bundle.
+                # Never deposit a numerical remainder in an empty/tiny cell.
+                # Forward passage through an almost transparent trace
+                # must not exhaust the reflection budget. Only a branch
+                # without a saved reflection can reuse the stack level.
+                if pr <= p_cut and pt > p_cut and straight_steps < nx + 2*ny + nz + 8:
+                    bounce -= 1
+                    straight_steps += 1
+                else:
+                    straight_steps = int(0)
+                if bounce >= max_bounces or pr + pt <= p_cut:
+                    # Record unresolved power separately from actual escape.
+                    wp.atomic_add(totals, 7, wp.float64(pr + pt))
+                    p_rem = ft(0.0)
+                    continue
+                if pt <= p_cut and pr >= pt:
+                    p_rem = pr + pt
+                    pos = rpos
+                    d = reflected
+                else:
+                    if pr > p_cut:
+                        pending[stack*3, tid] = rpos
+                        pending[stack*3+1, tid] = reflected
+                        pending[stack*3+2, tid] = vt(pr, ft(bounce), ft(0.0))
+                        stack += 1
+                        pr = ft(0.0)
+                    p_rem = pt + pr
+                    if bypass == 1:
+                        tx = wp_face_distance(hit_pos[0], d[0], hit_i, dx)
+                        ty = wp_face_distance(hit_pos[1], d[1], hit_j, dy)
+                        tz = wp_face_distance(hit_pos[2], d[2], hit_k, dz)
+                        pos = hit_pos + (wp.min(tx, wp.min(ty, tz)) + ray_eps*h_min)*d
+                    else:
+                        # Resume in gas beyond the first uninterrupted chord.
+                        chord, exit_pos, exit_dir = wp_metal_segment(
+                            hit_pos, d, hit_i, hit_j, hit_k, phi, plane_n, plane_a,
+                            nx, ny, nz, dx, dy, dz, y_symmetry, beer_lambert_ell, ft(0.0),
+                            power_out, units, scale, ft(0.))
+                        pos = exit_pos + ray_eps*h_min*exit_dir
+                        d = exit_dir
+            else:
+                p_rem -= p_abs
+                d = wp.normalize(d + ft(2.0) * cos_th * n_out)
+                pos = hit_pos + (ft(17.0) / ft(20.0)) * h_min * n_out + (ft(7.0) / ft(20.0)) * h_min * d
             if y_symmetry == 1 and pos[1] < ft(0.0):
                 pos = vt(pos[0], -pos[1], pos[2])
                 d = vt(d[0], -d[1], d[2])
             prev_phi = ft(0.0)
 
+        if use_plic != 0:
+            escaped_flag = int(1)
+            p_rem += escaped
+            bounce = deepest
         if escaped_flag == 0 and p_rem > ft(0.0):
             # Reached max_bounces or min_power_fraction inside cavity: deposit into last metal wall cell
             if has_last_hit == 1:
-                wp.atomic_add(power_out, last_hi, last_hj, last_hk, p_rem)
+                wp_deposit(power_out, units, scale, last_hi, last_hj, last_hk, p_rem)
             else:
                 ix_r = wp.clamp(int(pos[0] / dx), 0, nx - 1)
                 iy_r = wp.clamp(int(pos[1] / dy), 0, ny - 1)
                 iz_r = wp.clamp(int(pos[2] / dz), 0, nz - 1)
-                wp.atomic_add(power_out, ix_r, iy_r, iz_r, p_rem)
+                wp_deposit(power_out, units, scale, ix_r, iy_r, iz_r, p_rem)
             p_multi += p_rem
             p_rem = ft(0.0)
 
@@ -717,6 +1223,8 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
     @wp.kernel
     def wp_cell3d_to_vol_sum_p1_kernel(
         p_in: wp.array3d(dtype=ft),
+        units: wp.array3d(dtype=wp.uint64),
+        scale: wp.float64,
         q_vol_out: wp.array(dtype=wp.float64),
         p_red: wp.array(dtype=wp.float64),
         inv_vol: wp.float64,
@@ -735,6 +1243,8 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
             j = rem / nz
             k = rem - j * nz
             pv = wp.float64(p_in[i, j, k])
+            if scale > wp.float64(0.0):
+                pv = wp.float64(units[i, j, k]) / scale
             q_vol_out[idx] = pv * inv_vol
             acc += pv
             idx += n_red
@@ -824,6 +1334,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
         "vt": vt,
         "plic_alpha": wp_plic_alpha_kernel,
         "trace_rays": wp_trace_keyhole_rays_kernel,
+        "cache_apertures": wp_cache_apertures,
         "smooth3d_axis": wp_smooth3d_axis_kernel,
         "outward_normals": wp_outward_normals_kernel,
         "copy_1d_to_3d": wp_copy_1d_to_3d_kernel,
@@ -1146,12 +1657,17 @@ def trace_keyhole_rays_warp_or_cpu(
             ft(k_solid_value),
             int(params.max_bounces), ft(params.min_power_fraction),
             ft(getattr(params, "beer_lambert_ell_m", 0.0)),
+            ft(float(getattr(params, "wavelength_nm", 1064.0))*1.e-9),
+            ft(0.0), None,
             int(1 if getattr(params, "y_symmetry", False) else 0),
             temp_wp, int(use_temp_opt),
             ft(t_opt["t_solid"]), ft(t_opt["t_hot"]),
             ft(t_opt["n_solid"]), ft(t_opt["n_hot"]),
             ft(t_opt["k_solid"]), ft(t_opt["k_hot"]),
+            None, 0, wp.float64(0.), wp.float64(0.),
             ft(plume_atten), ft(t_opt["plume_t_min"]),
+            0, None, None, None, None, None, wp.float64(0.0),
+            None, None, None, None, 0, 0,
         ],
         device=dev,
     )
@@ -1201,19 +1717,27 @@ def trace_keyhole_rays_device(
     precision: str = "fp64",
     temp_1d_w: Any = None,
     plume_scale: float = 1.0,
+    void_planes=None,
 ) -> dict:
     """Device-resident keyhole ray-tracing reading VRAM phi/fl and writing q_vol [W/m^3].
 
-    Transfers only the small beam ray-bundle (~20 KB H2D) and 6 scalar summary
-    reductions (48 bytes D2H) per step, eliminating full-grid H2D/D2H transfers.
+    Transfers the beam bundle and eight scalar reductions. Large PLIC
+    batches also read one live-ray count after each compacting pass.
+    For split rays the bounce count is the deepest interaction per input ray.
     """
+    from .void_mode import void_baseline, void_mode
     from .optical import read_temp_optics_config
     from .raytrace_laser import build_gaussian_rays
 
     prec = _normalize_precision(precision)
+    single = void_mode()
+    use_plic = single and not void_baseline()
+    if single and not use_plic and getattr(params, "drude", None) is not None:
+        raise ValueError("2280832 uses temperature-dependent Fresnel optics. A Drude card requires PLIC.")
     lx, ly, lz = nx * dx, ny * dy, nz * dz
     origins, dirs, powers, p_in = build_gaussian_rays(
-        params, float(bx), float(by), lz - 1e-9 * dz, lx, ly, dx=dx, dy=dy
+        params, float(bx), float(by), lz - 1e-9 * dz, lx, ly, dx=dx, dy=dy,
+        group_cells=single,
     )
     if origins.shape[0] == 0:
         q_vol_1d_out_w.zero_()
@@ -1229,7 +1753,21 @@ def trace_keyhole_rays_device(
             "mean_bounces": 0.0,
             "max_bounces_observed": 0,
             "n_rays": 0,
+            **({"plume_scale": 0.0, "plume_escape_power_W": 0.0, "cutoff_power_W": 0.0,
+                "apparent_absorptivity": 0.0, "multi_bounce_absorptivity": 0.0} if single else {}),
         }
+
+    patch_xy = 0.0
+    if use_plic:
+        if os.environ.get("LPBF_CELL_ALIGNED_RAYS", "1") != "0":
+            patch_xy = dx*dy/max(1, int(os.environ.get("LPBF_RAY_SUBCELL", "2")))**2
+        else:
+            rx = params.r0_m
+            ry = params.ry_m if params.ry_m is not None else rx
+            span_x = params.cutoff_radius_factor*rx
+            span_y = params.cutoff_radius_factor*ry
+            patch_xy = ((min(lx, bx+span_x)-max(0., bx-span_x)) *
+                        (min(ly, by+span_y)-max(0., by-span_y)) / max(2, params.rays_per_axis)**2)
 
     k = _build_warp_kernels_for_precision(prec)
     dev = _resolve_device(device)
@@ -1265,7 +1803,7 @@ def trace_keyhole_rays_device(
         gbuf["r_pesc"] = wp.zeros(n_red, dtype=wp.float64, device=dev)
         gbuf["r_wb"] = wp.zeros(n_red, dtype=wp.float64, device=dev)
         gbuf["r_maxb"] = wp.zeros(n_red, dtype=int, device=dev)
-        gbuf["sc"] = wp.zeros(7, dtype=wp.float64, device=dev)
+        gbuf["sc"] = wp.zeros(8, dtype=wp.float64, device=dev)
 
     phi_wp = gbuf["phi"]
     fl_wp = gbuf["fl"]
@@ -1276,77 +1814,157 @@ def trace_keyhole_rays_device(
     k_solid_value = float(params.k_extinct_solid) if use_phase_k else float(params.k_extinct)
 
     nrm_wp = gbuf["nrm"]
-    _ray_smooth = max(0, int(os.environ.get("LPBF_RAY_SMOOTH_PASSES", "2")))
-    _src = phi_wp
-    _dst = gbuf["sm_a"]
-    _alt = gbuf["sm_b"]
-    for _ in range(_ray_smooth):
-        for _ax in range(3):
-            wp.launch(k["smooth3d_axis"], dim=(nx, ny, nz),
-                      inputs=[_src, _dst, _ax, int(nx), int(ny), int(nz)], device=dev)
-            _src = _dst
-            _dst, _alt = _alt, _dst
-    y_sym_flag = 1 if getattr(params, "y_symmetry", False) else 0
-    wp.launch(k["outward_normals"], dim=(nx, ny, nz),
-              inputs=[_src, nrm_wp, ft(dx), ft(dy), ft(dz), int(nx), int(ny), int(nz), int(y_sym_flag)], device=dev)
+    plane_n, plane_a = None, None
+    apertures = None
+    if use_plic:
+        lam = float(getattr(params, "wavelength_nm", 1064.0))
+        if not np.isfinite(lam) or lam <= 0:
+            raise ValueError("Invalid optical wavelength")
+        from .vof_warp import void_plic_planes
+        if void_planes is None:
+            void_planes = void_plic_planes(phi_1d_w, nx, ny, nz, dx, dy, dz,
+                                           getattr(params, "y_symmetry", False))
+        plane_n, plane_a = void_planes
+        if "apertures" not in gbuf:
+            gbuf["apertures"] = wp.empty(2*nc, dtype=vt, device=dev)
+        apertures = gbuf["apertures"]
+        wp.launch(k["cache_apertures"], dim=nc,
+                  inputs=[phi_1d_w, plane_n, plane_a, apertures], device=dev)
+    else:
+        _ray_smooth = max(0, int(os.environ.get("LPBF_RAY_SMOOTH_PASSES", "2")))
+        _src = phi_wp
+        _dst = gbuf["sm_a"]
+        _alt = gbuf["sm_b"]
+        for _ in range(_ray_smooth):
+            for _ax in range(3):
+                wp.launch(k["smooth3d_axis"], dim=(nx, ny, nz),
+                          inputs=[_src, _dst, _ax, int(nx), int(ny), int(nz)], device=dev)
+                _src = _dst
+                _dst, _alt = _alt, _dst
+        y_sym_flag = 1 if getattr(params, "y_symmetry", False) else 0
+        wp.launch(k["outward_normals"], dim=(nx, ny, nz),
+                  inputs=[_src, nrm_wp, ft(dx), ft(dy), ft(dz), int(nx), int(ny), int(nz), int(y_sym_flag)], device=dev)
 
     p_out_wp = gbuf["p_out"]
     p_out_wp.zero_()
 
-    rkey = (n_rays, prec, dev)
+    # One grow-only allocation per resident device and precision. Both
+    # launches and reductions use n_rays, never the capacity of the buffer.
+    rkey = ("void", prec, dev) if single else (n_rays, prec, dev)
     rbuf = trace_keyhole_rays_warp_or_cpu._ray_cache.get(rkey)
-    if rbuf is None:
+    if rbuf is None or rbuf["pow"].size < n_rays:
+        block = _RAY_CAPACITY_BLOCK if single and n_rays >= _RAY_CAPACITY_BLOCK else 1
+        capacity = ((n_rays + block - 1) // block) * block
         rbuf = {
-            "orig": wp.zeros(n_rays, dtype=vt, device=dev),
-            "dirs": wp.zeros(n_rays, dtype=vt, device=dev),
-            "pow": wp.zeros(n_rays, dtype=ft, device=dev),
-            "fb": wp.zeros(n_rays, dtype=ft, device=dev),
-            "mb": wp.zeros(n_rays, dtype=ft, device=dev),
-            "esc": wp.zeros(n_rays, dtype=ft, device=dev),
-            "pesc": wp.zeros(n_rays, dtype=ft, device=dev),
-            "bnc": wp.zeros(n_rays, dtype=int, device=dev),
+            "orig": wp.empty(capacity, dtype=vt, device=dev),
+            "dirs": wp.empty(capacity, dtype=vt, device=dev),
+            "pow": wp.empty(capacity, dtype=ft, device=dev),
+            "fb": wp.empty(capacity, dtype=ft, device=dev),
+            "mb": wp.empty(capacity, dtype=ft, device=dev),
+            "esc": wp.empty(capacity, dtype=ft, device=dev),
+            "pesc": wp.empty(capacity, dtype=ft, device=dev),
+            "bnc": wp.empty(capacity, dtype=int, device=dev),
         }
         trace_keyhole_rays_warp_or_cpu._ray_cache[rkey] = rbuf
 
-    wp.copy(rbuf["orig"], wp.from_numpy(np.ascontiguousarray(origins, dtype=np_dt), dtype=vt, device="cpu"))
-    wp.copy(rbuf["dirs"], wp.from_numpy(np.ascontiguousarray(dirs, dtype=np_dt), dtype=vt, device="cpu"))
-    wp.copy(rbuf["pow"], wp.from_numpy(np.ascontiguousarray(powers, dtype=np_dt), dtype=ft, device="cpu"))
+    wp.copy(rbuf["orig"], wp.from_numpy(np.ascontiguousarray(origins, dtype=np_dt), dtype=vt, device="cpu"), count=n_rays)
+    if single and dirs.strides[0] == 0:
+        # Grouped Gaussian beams share one direction. Avoid a host copy
+        # of three identical components per ray.
+        rbuf["dirs"].fill_(vt(*map(float, dirs[0])))
+    else:
+        wp.copy(rbuf["dirs"], wp.from_numpy(np.ascontiguousarray(dirs, dtype=np_dt), dtype=vt, device="cpu"), count=n_rays)
+    wp.copy(rbuf["pow"], wp.from_numpy(np.ascontiguousarray(powers, dtype=np_dt), dtype=ft, device="cpu"), count=n_rays)
 
     t_opt = read_temp_optics_config()
     if "temp" not in gbuf:
         gbuf["temp"] = wp.zeros((nx, ny, nz), dtype=ft, device=dev)
     temp_wp = gbuf["temp"]
     use_temp_opt = 1 if (t_opt["enabled"] and temp_1d_w is not None) else 0
+    n_value, k_value = params.n_refract, params.k_extinct
+    table, nodes, plasma, collision = None, 0, 0., 0.
+    drude = getattr(params, "drude", None) if use_plic else None
+    if drude is not None:
+        from .drude import device_table
+        nodes = len(drude.resistivity_table_K_ohm_m)
+        use_temp_opt = 0
+        if nodes:
+            if temp_1d_w is None:
+                raise ValueError("Drude resistivity table requires a temperature field")
+            table = device_table(drude, dev)
+            plasma, collision = drude.coefficients(lam)
+            use_temp_opt = 2
+        else:
+            n_value, k_value = drude.nk(lam)
+            k_solid_value = k_value
     plume_atten = float(t_opt["plume_atten"]) * max(0.0, float(plume_scale)) if temp_1d_w is not None else 0.0
-    if (use_temp_opt == 1 or plume_atten > 0.0) and temp_1d_w is not None:
+    if (use_temp_opt != 0 or plume_atten > 0.0) and temp_1d_w is not None:
         wp.launch(k["copy_1d_to_3d"], dim=nc, inputs=[temp_1d_w, temp_wp, int(nx), int(ny), int(nz)], device=dev)
 
-    wp.launch(
-        k["trace_rays"],
-        dim=n_rays,
-        inputs=[
-            rbuf["orig"], rbuf["dirs"], rbuf["pow"], phi_wp, fl_wp, nrm_wp, p_out_wp,
-            rbuf["fb"], rbuf["mb"], rbuf["esc"], rbuf["pesc"], rbuf["bnc"],
-            ft(dx), ft(dy), ft(dz), int(nx), int(ny), int(nz),
-            ft(params.iso_phi), ft(params.n_refract), ft(params.k_extinct),
-            ft(k_solid_value),
-            int(params.max_bounces), ft(params.min_power_fraction),
-            ft(getattr(params, "beer_lambert_ell_m", 0.0)),
-            int(1 if getattr(params, "y_symmetry", False) else 0),
-            temp_wp, int(use_temp_opt),
-            ft(t_opt["t_solid"]), ft(t_opt["t_hot"]),
-            ft(t_opt["n_solid"]), ft(t_opt["n_hot"]),
-            ft(t_opt["k_solid"]), ft(t_opt["k_hot"]),
-            ft(plume_atten), ft(t_opt["plume_t_min"]),
-        ],
-        device=dev,
-    )
+    gbuf["sc"].zero_()
+    pending = None
+    units = None
+    scale = wp.float64(0.0)
+    if use_plic:
+        # At most one incident bundle in any cell. Leave >3 overflow
+        # bits and round each deposit to within half of P_in / 2**60.
+        scale = wp.float64((1 << 60) / p_in)
+        if "units" not in gbuf:
+            gbuf["units"] = wp.empty((nx, ny, nz), dtype=wp.uint64, device=dev)
+        units = gbuf["units"]
+        units.zero_()
+        # Level-major for coalesced reads. The last three rows hold
+        # the current path separately from the deferred reflections.
+        depth = 3 * (int(params.max_bounces) + 1)
+        if "pending" not in rbuf or rbuf["pending"].shape[0] < depth:
+            rbuf["pending"] = wp.empty((depth, rbuf["pow"].size), dtype=vt, device=dev)
+        pending = rbuf["pending"]
+
+    trace_inputs = [
+        rbuf["orig"], rbuf["dirs"], rbuf["pow"], phi_wp, fl_wp, nrm_wp, p_out_wp,
+        rbuf["fb"], rbuf["mb"], rbuf["esc"], rbuf["pesc"], rbuf["bnc"],
+        ft(dx), ft(dy), ft(dz), int(nx), int(ny), int(nz),
+        ft(params.iso_phi), ft(n_value), ft(k_value),
+        ft(k_solid_value),
+        int(params.max_bounces), ft(params.min_power_fraction),
+        ft(getattr(params, "beer_lambert_ell_m", 0.0)),
+        ft(float(getattr(params, "wavelength_nm", 1064.0))*1.e-9),
+        ft(patch_xy), apertures,
+        int(1 if getattr(params, "y_symmetry", False) else 0),
+        temp_wp, int(use_temp_opt),
+        ft(t_opt["t_solid"]), ft(t_opt["t_hot"]),
+        ft(t_opt["n_solid"]), ft(t_opt["n_hot"]),
+        ft(t_opt["k_solid"]), ft(t_opt["k_hot"]),
+        table, nodes, wp.float64(plasma), wp.float64(collision),
+        ft(plume_atten), ft(t_opt["plume_t_min"]),
+        int(use_plic), plane_n, plane_a, pending, gbuf["sc"], units, scale,
+    ]
+    wave = use_plic and n_rays >= _COMPACT_MIN_RAYS
+    if wave and "queue" not in rbuf:
+        rbuf["queue"] = (wp.empty(rbuf["pow"].size, dtype=int, device=dev),
+                         wp.empty(rbuf["pow"].size, dtype=int, device=dev),
+                         wp.empty(1, dtype=int, device=dev),
+                         wp.empty(rbuf["pow"].size, dtype=int, device=dev))
+    ids, nxt, count, straight = rbuf["queue"] if wave else (None, None, None, None)
+    live = n_rays
+    for turn in range(_COMPACT_PASSES + 1):
+        compact = int(wave and live >= _COMPACT_MIN_LIVE and turn < _COMPACT_PASSES)
+        if compact:
+            count.zero_()
+        wp.launch(k["trace_rays"], dim=live,
+                  inputs=trace_inputs + [ids, nxt, count, straight, int(turn > 0), compact], device=dev)
+        if not compact:
+            break
+        live = int(count.numpy()[0])
+        if live == 0:
+            break
+        ids, nxt = nxt, ids
 
     inv_vol = 1.0 / float(dx * dy * dz)
     wp.launch(
         k["cell3d_to_vol_sum_p1"],
         dim=n_red,
-        inputs=[p_out_wp, q_vol_1d_out_w, gbuf["r_abs"], wp.float64(inv_vol), int(nx), int(ny), int(nz), n_red],
+        inputs=[p_out_wp, units, scale, q_vol_1d_out_w, gbuf["r_abs"], wp.float64(inv_vol), int(nx), int(ny), int(nz), n_red],
         device=dev,
     )
     wp.launch(
@@ -1376,6 +1994,7 @@ def trace_keyhole_rays_device(
     mean_bounces = float(sc[4]) / max(p_in, 1e-30)
     max_bounces = int(round(float(sc[5])))
     p_pesc = float(sc[6])
+    cutoff = float(sc[7])
     return {
         "incident_power_W": float(p_in),
         "absorbed_power_W": p_abs,
@@ -1383,7 +2002,9 @@ def trace_keyhole_rays_device(
         "multi_bounce_power_W": p_multi,
         "escaped_power_W": p_esc,
         "plume_escape_power_W": p_pesc,
-        "energy_balance_error_W": abs(p_in - (p_abs + p_esc)),
+        **({"cutoff_power_W": cutoff, "plume_scale": 0.0} if single else {}),
+        **({"drude_nodes": nodes} if drude is not None else {}),
+        "energy_balance_error_W": abs(p_in - (p_abs + p_esc + cutoff)),
         "effective_absorptivity": p_abs / max(p_in, 1e-30),
         "first_bounce_absorptivity": p_first / max(p_in, 1e-30),
         "multi_bounce_absorptivity": p_multi / max(p_in, 1e-30),

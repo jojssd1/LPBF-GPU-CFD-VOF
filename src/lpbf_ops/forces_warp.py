@@ -9,6 +9,7 @@ while caching static mesh arrays and preallocating device scratch buffers.
 from __future__ import annotations
 
 import os
+from .void_mode import void_threshold
 import numpy as np
 
 try:
@@ -149,7 +150,7 @@ if WARP_AVAILABLE:
         nx: int,
         ny: int,
         nz: int,
-        dz: wp.float64,
+        dz: wp.float64, threshold: wp.float64,
     ):
         ij = wp.tid()
         if ij >= nx * ny:
@@ -166,13 +167,13 @@ if WARP_AVAILABLE:
             h_total = h_total + val
             oh_raw[idx] = int(0)
             if seen_gap == 0:
-                if val < wp.float64(0.05):
+                if val < threshold:
                     seen_gap = int(1)
                     kg = k
                 else:
                     h_acc = h_acc + val
             else:
-                if val > wp.float64(0.05):
+                if val >= threshold:
                     oh_raw[idx] = int(1)
                     any_oh = int(1)
         if any_oh != 0:
@@ -427,12 +428,12 @@ if WARP_AVAILABLE:
     @wp.kernel
     def _mu_cap_kernel(phi: wp.array(dtype=wp.float64), grad: wp.array(dtype=wp.float64),
                        out: wp.array(dtype=wp.float64), theta: wp.float64,
-                       dt: wp.float64, sigma: wp.float64, n: int):
+                       dt: wp.float64, sigma: wp.float64, threshold: wp.float64, n: int):
         i = wp.tid()
         if i < n:
             gx = grad[i * 3 + 0]; gy = grad[i * 3 + 1]; gz = grad[i * 3 + 2]
             mag = wp.sqrt(gx * gx + gy * gy + gz * gz)
-            if phi[i] >= wp.float64(0.05) and mag > wp.float64(1e-6):
+            if phi[i] >= threshold and mag > wp.float64(1e-6):
                 out[i] = theta * dt * sigma * mag
             else:
                 out[i] = wp.float64(0.0)
@@ -911,7 +912,7 @@ def hysing_mu_cap_warp(mesh, phi3: np.ndarray, theta: float, dt: float,
         shape = phi3.shape
         gP = cell_gradient(mesh, np.ascontiguousarray(phi3, dtype=np.float64).ravel())
         grad_phi_mag = np.sqrt((gP * gP).sum(axis=1)).reshape(shape)
-        iface_mask = (phi3 >= 0.05) & (grad_phi_mag > 1e-6)
+        iface_mask = (phi3 >= void_threshold()) & (grad_phi_mag > 1e-6)
         return np.where(iface_mask, theta * dt * sigma * grad_phi_mag, 0.0)
     shape = phi3.shape
     mc = _get_mesh_cache(mesh)
@@ -920,7 +921,7 @@ def hysing_mu_cap_warp(mesh, phi3: np.ndarray, theta: float, dt: float,
     _cell_gradient_device(mesh, mc["scalar_in"], mc["grad_a"])
     wp.launch(_mu_cap_kernel, dim=mesh.n_cells,
               inputs=[mc["scalar_in"], mc["grad_a"], mc["mu_out"],
-                      wp.float64(theta), wp.float64(dt), wp.float64(sigma), mesh.n_cells],
+                      wp.float64(theta), wp.float64(dt), wp.float64(sigma), wp.float64(void_threshold()), mesh.n_cells],
               device=_DEV)
     return mc["mu_out"].numpy().reshape(shape)
 
@@ -998,7 +999,7 @@ def curvature_device(phi_w, k3_out_w, dx: float, dy: float, dz: float,
         buf["has_oh"].zero_()
         wp.launch(_main_height_and_overhang_kernel, dim=nx * ny,
                   inputs=[phi_w, buf["height"], buf["k_gap"], buf["oh_raw"], buf["has_oh"],
-                          int(nx), int(ny), int(nz), wp.float64(dz)], device=_DEV)
+                          int(nx), int(ny), int(nz), wp.float64(dz), wp.float64(void_threshold())], device=_DEV)
         has_overhang = int(buf["has_oh"].numpy()[0]) != 0
     else:
         wp.launch(_surface_height_kernel, dim=nx * ny,
@@ -1072,7 +1073,7 @@ def hysing_mu_cap_device(mesh, phi_w, mu_out_w, theta: float, dt: float, sigma: 
     _cell_gradient_device(mesh, phi_w, mc["grad_a"])
     wp.launch(_mu_cap_kernel, dim=mesh.n_cells,
               inputs=[phi_w, mc["grad_a"], mu_out_w,
-                      wp.float64(theta), wp.float64(dt), wp.float64(sigma), mesh.n_cells],
+                      wp.float64(theta), wp.float64(dt), wp.float64(sigma), wp.float64(void_threshold()), mesh.n_cells],
               device=_DEV)
     return mu_out_w
 

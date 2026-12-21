@@ -10,6 +10,8 @@ from __future__ import annotations
 import os
 import time
 import warnings
+from typing import Any
+from .void_mode import void_mode, void_threshold, check_void_options
 
 import numpy as np
 
@@ -381,7 +383,9 @@ def _update_xr_f32_kernel(x: wp.array(dtype=wp.float32),
 def _residual_f32_kernel(rr: wp.array(dtype=wp.float64),
                          b0: wp.array(dtype=wp.float64),
                          res: wp.array(dtype=wp.float64)):
-    if b0[0] > wp.float64(1e-300) and rr[0] > wp.float64(0.0):
+    if not wp.isfinite(rr[0]) or not wp.isfinite(b0[0]) or rr[0] < wp.float64(0.0):
+        res[0] = wp.float64(-1.0)
+    elif b0[0] > wp.float64(0.0):
         res[0] = wp.sqrt(rr[0]) / b0[0]
     else:
         res[0] = wp.float64(0.0)
@@ -416,6 +420,8 @@ class _FastProjector:
         self.shape = shape
         self.n = nx * ny * nz
         self.block = int(block)
+        if self.block < 1:
+            raise ValueError("graph-block must be positive")
         dev = _DEV
         f32, f64 = wp.float32, wp.float64
         self.cx = wp.zeros(self.n, dtype=f32, device=dev)
@@ -555,6 +561,8 @@ def gfm_project_warp_graph(mesh, u_face, dt, rho_face, jump, rtol: float = 1e-10
             wp.capture_launch(fp.graph)
             iters += fp.block
             res = float(fp.res.numpy()[0])
+            if not np.isfinite(res) or res < 0:
+                raise FloatingPointError("Invalid pressure residual")
             if res < rtol:
                 break
     t_cg = time.perf_counter() - t2
@@ -659,7 +667,9 @@ def _update_xr_f64_kernel(x: wp.array(dtype=wp.float64),
 def _residual_f64_kernel(rr: wp.array(dtype=wp.float64),
                          b0: wp.array(dtype=wp.float64),
                          res: wp.array(dtype=wp.float64)):
-    if b0[0] > wp.float64(1e-300) and rr[0] > wp.float64(0.0):
+    if not wp.isfinite(rr[0]) or not wp.isfinite(b0[0]) or rr[0] < wp.float64(0.0):
+        res[0] = wp.float64(-1.0)
+    elif b0[0] > wp.float64(0.0):
         res[0] = wp.sqrt(rr[0]) / b0[0]
     else:
         res[0] = wp.float64(0.0)
@@ -692,6 +702,8 @@ class _FastProjector64:
         self.shape = shape
         self.n = nx * ny * nz
         self.block = int(block)
+        if self.block < 1:
+            raise ValueError("graph-block must be positive")
         f = wp.float64
         self.cx = wp.zeros(self.n, dtype=f, device=_DEV)
         self.cy = wp.zeros(self.n, dtype=f, device=_DEV)
@@ -809,6 +821,8 @@ def gfm_project_warp_graph64(mesh, u_face, dt, rho_face, jump, rtol: float = 1e-
             wp.capture_launch(fp.graph)
             iters += fp.block
             res = float(fp.res.numpy()[0])
+            if not np.isfinite(res) or res < 0:
+                raise FloatingPointError("Invalid pressure residual")
             if res < rtol:
                 break
     t_cg = time.perf_counter() - t2
@@ -1240,6 +1254,8 @@ def _mg_diag_f64_kernel(cx: wp.array(dtype=wp.float64),
         d += cz[(i * ny + j) * (nz - 1) + (k - 1)]
     if k < nz - 1:
         d += cz[(i * ny + j) * (nz - 1) + k]
+    if d <= wp.float64(0.0):
+        d = wp.float64(1.0)
     diag[idx] = d
 
 
@@ -1269,7 +1285,30 @@ def _mg_diag_f32_kernel(cx: wp.array(dtype=wp.float32),
         d += cz[(i * ny + j) * (nz - 1) + (k - 1)]
     if k < nz - 1:
         d += cz[(i * ny + j) * (nz - 1) + k]
+    if d <= wp.float32(0.0):
+        d = wp.float32(1.0)
     diag[idx] = d
+
+
+@wp.kernel
+def _galerkin_diag(cx: wp.array(dtype=Any), cy: wp.array(dtype=Any), cz: wp.array(dtype=Any),
+                   diag: wp.array(dtype=Any), out: wp.array(dtype=Any), ny: int, nz: int):
+    # Diagonal of P^T A P for piecewise constant 2x2x2 aggregation.
+    # Internal edges appear twice on the diagonal, eliminated boundary edges once.
+    q = wp.tid()
+    i = 2 * (q / ((ny / 2) * (nz / 2)))
+    j = 2 * ((q / (nz / 2)) % (ny / 2))
+    k = 2 * (q % (nz / 2))
+    base = (i * ny + j) * nz + k
+    total = diag[base] - diag[base]
+    for a in range(2):
+        for b in range(2):
+            u = base + a * ny * nz + b * nz
+            total += diag[u] + diag[u + 1]
+            internal = cx[base + a * nz + b] + cy[((i + a) * (ny - 1) + j) * nz + k + b]
+            internal += cz[((i + a) * ny + j + b) * (nz - 1) + k]
+            total -= internal + internal
+    out[q] = total
 
 
 @wp.kernel
@@ -1506,11 +1545,135 @@ def _mg_build_rhs_diag_kernel(u_face: wp.array(dtype=wp.float64),
 
 
 @wp.kernel
+def _mg_add_div_sink_rhs_kernel(b: wp.array(dtype=wp.float64),
+                                s_div: wp.array(dtype=wp.float64),
+                                vol_over_dt: wp.float64,
+                                n: int):
+    idx = wp.tid()
+    if idx < n:
+        sd = s_div[idx]
+        if sd != wp.float64(0.0):
+            b[idx] = b[idx] + sd * vol_over_dt
+
+
+@wp.kernel
+def _mg_void_zero_offdiag_kernel(phi: wp.array(dtype=wp.float64),
+                                 c_axis: wp.array(dtype=wp.float64),
+                                 phi_thr: wp.float64,
+                                 axis: int,
+                                 nx: int, ny: int, nz: int):
+    """Symmetric Dirichlet p=0 elimination on metal-void and void-void faces."""
+    t = wp.tid()
+    s = ny * nz
+    il = int(0)
+    ir = int(0)
+    if axis == 0:
+        if t >= (nx - 1) * ny * nz:
+            return
+        i = t / s
+        rem = t - i * s
+        j = rem / nz
+        k = rem - j * nz
+        il = i * s + j * nz + k
+        ir = (i + 1) * s + j * nz + k
+    elif axis == 1:
+        sy = (ny - 1) * nz
+        if t >= nx * sy:
+            return
+        i = t / sy
+        rem = t - i * sy
+        j = rem / nz
+        k = rem - j * nz
+        il = i * s + j * nz + k
+        ir = i * s + (j + 1) * nz + k
+    else:
+        if t >= nx * ny * (nz - 1):
+            return
+        ij = t / (nz - 1)
+        k = t - ij * (nz - 1)
+        il = ij * nz + k
+        ir = ij * nz + (k + 1)
+    if phi[il] < phi_thr:
+        c_axis[t] = wp.float64(0.0)
+    elif phi[ir] < phi_thr:
+        c_axis[t] = wp.float64(0.0)
+
+
+@wp.kernel
+def _mg_void_diag_rhs_kernel(phi: wp.array(dtype=wp.float64),
+                             diag: wp.array(dtype=wp.float64),
+                             b: wp.array(dtype=wp.float64),
+                             p_x: wp.array(dtype=wp.float64),
+                             diag_scale: wp.float64,
+                             phi_thr: wp.float64,
+                             n: int):
+    idx = wp.tid()
+    if idx < n:
+        if phi[idx] < phi_thr or diag[idx] <= wp.float64(0.0):
+            diag[idx] = diag_scale
+            b[idx] = wp.float64(0.0)
+            p_x[idx] = wp.float64(0.0)
+
+
+@wp.kernel
+def _mg_void_face_prep_kernel(blocked: wp.array(dtype=wp.int32),
+                              u: wp.array(dtype=wp.float64),
+                              phi: wp.array(dtype=wp.float64),
+                              drag_face: wp.array(dtype=wp.float64),
+                              area: wp.array(dtype=wp.float64),
+                              dist: wp.array(dtype=wp.float64),
+                              left: wp.array(dtype=wp.int32),
+                              right: wp.array(dtype=wp.int32),
+                              rho_eff: wp.array(dtype=wp.float64),
+                              w: wp.array(dtype=wp.float64),
+                              rho_l: wp.float64,
+                              dt: wp.float64,
+                              phi_thr: wp.float64,
+                              has_drag: int,
+                              n_faces: int):
+    f = wp.tid()
+    if f >= n_faces:
+        return
+    il = left[f]
+    ir = right[f]
+    re = rho_l
+    if has_drag != 0:
+        re = re + dt * drag_face[f]
+    rho_eff[f] = re
+    if blocked[f] != 0:
+        u[f] = wp.float64(0.0)
+        w[f] = wp.float64(0.0)
+        return
+    if phi[il] < phi_thr:
+        if phi[ir] < phi_thr:
+            u[f] = wp.float64(0.0)
+            w[f] = wp.float64(0.0)
+            return
+    w[f] = area[f] / (dist[f] * re)
+
+
+@wp.kernel
+def _mg_void_zero_u_kernel(blocked: wp.array(dtype=wp.int32),
+                           phi: wp.array(dtype=wp.float64),
+                           u_face: wp.array(dtype=wp.float64),
+                           left: wp.array(dtype=wp.int32),
+                           right: wp.array(dtype=wp.int32),
+                           phi_thr: wp.float64,
+                           n_faces: int):
+    f = wp.tid()
+    if f < n_faces:
+        if blocked[f] != 0 or (phi[left[f]] < phi_thr and phi[right[f]] < phi_thr):
+            u_face[f] = wp.float64(0.0)
+
+
+@wp.kernel
 def _mg_sqrt_scalar_kernel(sq: wp.array(dtype=wp.float64),
                            out: wp.array(dtype=wp.float64)):
     if wp.tid() == 0:
         v = sq[0]
-        if v > wp.float64(0.0):
+        if not wp.isfinite(v) or v < wp.float64(0.0):
+            out[0] = wp.float64(-1.0)
+        elif v > wp.float64(0.0):
             out[0] = wp.sqrt(v)
         else:
             out[0] = wp.float64(0.0)
@@ -1573,8 +1736,59 @@ def _mg_div_linf_p1_kernel(u_face: wp.array(dtype=wp.float64),
             f = idx_z[(i * ny + j) * (nz - 1) + k]
             vd += area[f] * u_face[f]
         val = wp.abs(vd / volume[idx])
-        if val > m:
+        if not wp.isfinite(val):
+            m = wp.float64(1.0e30)
+        elif val > m:
             m = val
+        idx += n_red
+    partial[tid] = m
+
+
+@wp.kernel
+def _mg_div_linf_metal_p1_kernel(phi: wp.array(dtype=wp.float64),
+                                 u_face: wp.array(dtype=wp.float64),
+                                 area: wp.array(dtype=wp.float64),
+                                 volume: wp.array(dtype=wp.float64),
+                                 idx_x: wp.array(dtype=wp.int32),
+                                 idx_y: wp.array(dtype=wp.int32),
+                                 idx_z: wp.array(dtype=wp.int32),
+                                 partial: wp.array(dtype=wp.float64),
+                                 phi_thr: wp.float64,
+                                 nx: int, ny: int, nz: int, n_red: int):
+    tid = wp.tid()
+    n = nx * ny * nz
+    m = wp.float64(0.0)
+    idx = tid
+    while idx < n:
+        if phi[idx] >= phi_thr:
+            i = idx / (ny * nz)
+            rem = idx - i * ny * nz
+            j = rem / nz
+            k = rem - j * nz
+            vd = wp.float64(0.0)
+            if i > 0:
+                f = idx_x[(i - 1) * ny * nz + j * nz + k]
+                vd -= area[f] * u_face[f]
+            if i < nx - 1:
+                f = idx_x[i * ny * nz + j * nz + k]
+                vd += area[f] * u_face[f]
+            if j > 0:
+                f = idx_y[i * (ny - 1) * nz + (j - 1) * nz + k]
+                vd -= area[f] * u_face[f]
+            if j < ny - 1:
+                f = idx_y[i * (ny - 1) * nz + j * nz + k]
+                vd += area[f] * u_face[f]
+            if k > 0:
+                f = idx_z[(i * ny + j) * (nz - 1) + (k - 1)]
+                vd -= area[f] * u_face[f]
+            if k < nz - 1:
+                f = idx_z[(i * ny + j) * (nz - 1) + k]
+                vd += area[f] * u_face[f]
+            val = wp.abs(vd / volume[idx])
+            if not wp.isfinite(val):
+                m = wp.float64(1.0e30)
+            elif val > m:
+                m = val
         idx += n_red
     partial[tid] = m
 
@@ -1734,7 +1948,9 @@ def _mg_div_linf_opentop_p1_kernel(u_face: wp.array(dtype=wp.float64),
         else:
             vd += area_top * uz_top[i * ny + j]
         val = wp.abs(vd / volume[idx])
-        if val > m:
+        if not wp.isfinite(val):
+            m = wp.float64(1.0e30)
+        elif val > m:
             m = val
         idx += n_red
     partial[tid] = m
@@ -1749,6 +1965,8 @@ class _MGPCGProjector:
         self.fp32 = precision == "fp32"
         self.open_top_p = bool(open_top_p)
         self.block = int(block)
+        if self.block < 1:
+            raise ValueError("graph-block must be positive")
         self.dtype = wp.float32 if self.fp32 else wp.float64
         self.omega = wp.float32(1.0) if self.fp32 else wp.float64(1.0)
         dev = _DEV
@@ -1930,7 +2148,7 @@ class _MGPCGProjector:
         self._mesh_cache[key] = mc
         return mc
 
-    def _build_mg_levels_from_outer(self):
+    def _build_mg_levels_from_outer(self, galerkin=False):
         if self.fp32:
             lev0 = self.levels[0]
             wp.launch(_copy_f64_to_f32_kernel, dim=lev0["ncx"],
@@ -1956,9 +2174,14 @@ class _MGPCGProjector:
                       inputs=[fine["cy"], coarse["cy"], int(fnx), int(fny), int(fnz)], device=_DEV)
             wp.launch(k_cz, dim=coarse["ncz"],
                       inputs=[fine["cz"], coarse["cz"], int(fnx), int(fny), int(fnz)], device=_DEV)
-            wp.launch(k_dg, dim=coarse["n"],
-                      inputs=[coarse["cx"], coarse["cy"], coarse["cz"], coarse["diag"],
-                              int(cnx), int(cny), int(cnz)], device=_DEV)
+            if galerkin:
+                wp.launch(_galerkin_diag, dim=coarse["n"],
+                          inputs=[fine["cx"], fine["cy"], fine["cz"], fine["diag"],
+                                  coarse["diag"], int(fny), int(fnz)], device=_DEV)
+            else:
+                wp.launch(k_dg, dim=coarse["n"],
+                          inputs=[coarse["cx"], coarse["cy"], coarse["cz"], coarse["diag"],
+                                  int(cnx), int(cny), int(cnz)], device=_DEV)
 
     def assemble_and_setup_gpu(self, mesh, geom, u_arr, rho_arr, jump_arr, drag_arr, dt, p_init):
         """Full GPU face prep, gather RHS/diag, MG hierarchy build, and PCG init."""
@@ -2122,11 +2345,12 @@ class _MGPCGProjector:
         self._vcycle(0)
         z = lev0["x"]
         if not self.open_top_p:
-            self._sum_z(z, self.sum, n0)
-            wp.launch(_mg_scale_mean_kernel, dim=1,
-                      inputs=[self.sum, self.mean, wp.float64(1.0 / float(n0))], device=_DEV)
-            wp.launch(_mg_submean_f32 if self.fp32 else _mg_submean_f64,
-                      dim=n0, inputs=[z, self.mean, n0], device=_DEV)
+            if getattr(self, "skip_submean", False) is False:
+                self._sum_z(z, self.sum, n0)
+                wp.launch(_mg_scale_mean_kernel, dim=1,
+                          inputs=[self.sum, self.mean, wp.float64(1.0 / float(n0))], device=_DEV)
+                wp.launch(_mg_submean_f32 if self.fp32 else _mg_submean_f64,
+                          dim=n0, inputs=[z, self.mean, n0], device=_DEV)
         wp.launch(_mg_copy_kernel if self.fp32 else _mg_copy_f64_kernel,
                   dim=n0, inputs=[self.z, z, n0], device=_DEV)
 
@@ -2340,6 +2564,8 @@ def gfm_project_warp_mg(mesh, u_face, dt, rho_face, jump, rtol: float = 1e-10,
                     proj.iteration()
             iters += proj.block
             res = float(proj.res.numpy()[0])
+            if not np.isfinite(res) or res < 0:
+                raise FloatingPointError("Invalid pressure residual")
             if res < rtol:
                 break
     t_cg = time.perf_counter() - t2
@@ -2477,16 +2703,26 @@ def _fs_cell_rho_mu_kernel(phi: wp.array(dtype=wp.float64),
                            has_cap: int,
                            release_kh_damp: int,
                            has_mu_field: int,
+                           single_void: int,
+                           void_thr: wp.float64,
                            n: int):
     i = wp.tid()
     if i >= n:
         return
     p = phi[i]
-    rho_c[i] = rho_l * p + rho_g * (wp.float64(1.0) - p)
     ml = mu_l
     if has_mu_field != 0:
         ml = mu_liq_c[i]
-    mc = ml * p + mu_g * (wp.float64(1.0) - p)
+    if single_void != 0:
+        # Single-phase free surface: constant rho_l, zero shear (mu=0) in void cells
+        rho_c[i] = rho_l
+        if p < void_thr:
+            mu_c[i] = wp.float64(0.0)
+            return
+        mc = ml
+    else:
+        rho_c[i] = rho_l * p + rho_g * (wp.float64(1.0) - p)
+        mc = ml * p + mu_g * (wp.float64(1.0) - p)
     if has_cap != 0:
         cap_add = mu_cap[i]
         if release_kh_damp != 0:
@@ -2504,7 +2740,7 @@ def get_fused_mg_state(mesh, geom, mg_precision: str = "fp64",
     nx, ny, nz = int(geom["nx"]), int(geom["ny"]), int(geom["nz"])
     shape = (nx, ny, nz)
     n_cells = nx * ny * nz
-    key = (shape, str(mg_precision), int(warp_graph_block), bool(open_top_p))
+    key = (shape, str(mg_precision), int(warp_graph_block), bool(open_top_p), void_mode())
     proj = _MG_CACHE.get(key)
     if proj is None:
         proj = _MGPCGProjector(shape, str(mg_precision), int(warp_graph_block), open_top_p=bool(open_top_p))
@@ -2513,6 +2749,8 @@ def get_fused_mg_state(mesh, geom, mg_precision: str = "fp64",
         _MG_CACHE[key] = proj
     mc = proj._get_mesh_cache(mesh, geom)
     nf = mc["n_faces"]
+    if "blocked" not in mc:
+        mc["blocked"] = wp.zeros(nf, dtype=wp.int32, device=_DEV)
     if "phi_c" not in mc:
         mc["phi_c"] = wp.zeros(n_cells, dtype=wp.float64, device=_DEV)
         mc["kappa_c"] = wp.zeros(n_cells, dtype=wp.float64, device=_DEV)
@@ -2554,6 +2792,8 @@ def run_fused_visc_mg_device(
     p_init=None,
     p_init_resident: bool = False,
     has_mu_field: int = 0,
+    s_div_w=None,
+    correction_only=False,
 ):
     """Execute device-resident viscous predictor + face jump + MG-PCG + u_f update in VRAM."""
     from .viscous_warp import viscous_predict_warp_device
@@ -2566,6 +2806,12 @@ def run_fused_visc_mg_device(
     if prec_damp_w is None:
         prec_damp_w = mc["prec_c"]
 
+    single_void = void_mode()
+    void_thr = void_threshold()
+    check_void_options(p_init_resident, open_top_p, s_div_w is not None)
+    if not (0.0 < projection_rtol < 1.0 and 0.0 < viscous_rtol < 1.0 and maxiter > 0):
+        raise ValueError("Invalid projection or viscous solver controls")
+    proj.viscous_residual = 0.0
     t_viscous_s = 0.0
     if do_viscous:
         _tv = time.perf_counter()
@@ -2575,8 +2821,9 @@ def run_fused_visc_mg_device(
                           wp.float64(float(rho_l)), wp.float64(float(rho_g)),
                           wp.float64(float(mu)), wp.float64(float(mu_gas)),
                           int(has_cap), int(1 if release_keyhole_damping else 0),
-                          int(has_mu_field), n_cells], device=_DEV)
-        viscous_predict_warp_device(
+                          int(has_mu_field), int(1 if single_void else 0),
+                          wp.float64(void_thr), n_cells], device=_DEV)
+        visc_info = viscous_predict_warp_device(
             nx, ny, nz, hx, hy, hz, vol, dt,
             mc["rho_c"], mc["mu_c"],
             mc["u_f"], mc["drag_f"], int(has_drag),
@@ -2584,6 +2831,7 @@ def run_fused_visc_mg_device(
             free_top=free_top, symmetry=symmetry,
             rtol=float(viscous_rtol),
         )
+        proj.viscous_residual = max(visc_info["relative_residual"], default=0.0)
         t_viscous_s = time.perf_counter() - _tv
     elif open_top_p:
         wp.launch(_fs_cell_rho_mu_kernel, dim=n_cells,
@@ -2591,25 +2839,48 @@ def run_fused_visc_mg_device(
                           mc["rho_c"], mc["mu_c"],
                           wp.float64(float(rho_l)), wp.float64(float(rho_g)),
                           wp.float64(float(mu)), wp.float64(float(mu_gas)),
-                          0, 0, int(has_mu_field), n_cells], device=_DEV)
+                          0, 0, int(has_mu_field), int(1 if single_void else 0),
+                          wp.float64(void_thr), n_cells], device=_DEV)
 
     _tp = time.perf_counter()
     _tfj = time.perf_counter()
-    lowphi_gate = 1 if os.environ.get("LPBF_GFM_LOWPHI_GATE", "0").strip() == "1" else 0
-    wp.launch(_face_jump_kernel, dim=nf,
-              inputs=[mc["left"], mc["right"], mc["phi_c"], mc["kappa_c"],
-                      mc["prec_c"], mc["jump_f"], wp.float64(float(sigma)),
-                      int(lowphi_gate), int(nf)],
-              device=_DEV)
+    # QA Fix #1: In single-phase void mode, disable two-phase low-phi jump attenuation
+    lowphi_gate = 0 if single_void else (1 if os.environ.get("LPBF_GFM_LOWPHI_GATE", "0").strip() == "1" else 0)
+    if correction_only or (single_void and mc.get("void_area") is None):
+        mc["jump_f"].zero_()
+    elif single_void:
+        from .void_stress import recoil_jump
+        wp.launch(recoil_jump, dim=nf, inputs=[
+            mc["left"], mc["right"], mc["phi_c"], mc["prec_c"], mc["void_area"],
+            mc["jump_f"], wp.float64(void_thr)], device=_DEV)
+    else:
+        wp.launch(_face_jump_kernel, dim=nf,
+                  inputs=[mc["left"], mc["right"], mc["phi_c"], mc["kappa_c"],
+                          mc["prec_c"], mc["jump_f"], wp.float64(0.0 if single_void else float(sigma)),
+                          int(lowphi_gate), int(nf)],
+                  device=_DEV)
+    if single_void and sigma > 0.0 and not correction_only:
+        from .void_capillary import void_capillary_jump
+        wp.launch(void_capillary_jump, dim=nf, inputs=[
+            mc["left"], mc["right"], mc["phi_c"], mc["kappa_c"], mc["jump_f"],
+            wp.float64(float(sigma)), wp.float64(void_thr)], device=_DEV)
     t_face_jump_s = time.perf_counter() - _tfj
 
     t1 = time.perf_counter()
     lev0 = proj.levels[0]
     n0 = int(lev0["n"])
-    wp.launch(_mg_face_prep_kernel, dim=nf,
-              inputs=[mc["rho_f"], mc["drag_f"], mc["area"], mc["dist"],
-                      mc["rho_eff_f"], mc["w_f"], wp.float64(float(dt)),
-                      int(has_drag), int(nf)], device=_DEV)
+    proj.skip_submean = bool(open_top_p or single_void)
+    if single_void:
+        wp.launch(_mg_void_face_prep_kernel, dim=nf,
+                  inputs=[mc["blocked"], mc["u_f"], mc["phi_c"], mc["drag_f"], mc["area"], mc["dist"],
+                          mc["left"], mc["right"], mc["rho_eff_f"], mc["w_f"],
+                          wp.float64(float(rho_l)), wp.float64(float(dt)),
+                          wp.float64(void_thr), int(has_drag), int(nf)], device=_DEV)
+    else:
+        wp.launch(_mg_face_prep_kernel, dim=nf,
+                  inputs=[mc["rho_f"], mc["drag_f"], mc["area"], mc["dist"],
+                          mc["rho_eff_f"], mc["w_f"], wp.float64(float(dt)),
+                          int(has_drag), int(nf)], device=_DEV)
     wp.launch(_mg_gather_face_f64, dim=lev0["ncx"],
               inputs=[mc["w_f"], mc["idx_x"], proj.outer_cx, int(lev0["ncx"])], device=_DEV)
     wp.launch(_mg_gather_face_f64, dim=lev0["ncy"],
@@ -2622,14 +2893,29 @@ def run_fused_visc_mg_device(
                       proj.outer_diag, proj.b, wp.float64(1.0 / float(dt)),
                       nx, ny, nz], device=_DEV)
     area_top = float(hx * hy)
-    if open_top_p:
+    if open_top_p and (not single_void):
         wp.launch(_fs_open_top_rhs_ctop_kernel, dim=nx * ny,
                   inputs=[mc["uz_top"], mc["rho_c"], proj.outer_ctop, proj.outer_diag,
                           proj.b, wp.float64(area_top), wp.float64(hz),
                           wp.float64(1.0 / float(dt)), nx, ny, nz], device=_DEV)
-    proj._build_mg_levels_from_outer()
+    if single_void:
+        # Exact symmetric Dirichlet p=0 elimination: metal diag keeps +w_f, offdiag=0, void row=I
+        wp.launch(_mg_void_zero_offdiag_kernel, dim=lev0["ncx"],
+                  inputs=[mc["phi_c"], proj.outer_cx, wp.float64(void_thr), 0, nx, ny, nz], device=_DEV)
+        wp.launch(_mg_void_zero_offdiag_kernel, dim=lev0["ncy"],
+                  inputs=[mc["phi_c"], proj.outer_cy, wp.float64(void_thr), 1, nx, ny, nz], device=_DEV)
+        wp.launch(_mg_void_zero_offdiag_kernel, dim=lev0["ncz"],
+                  inputs=[mc["phi_c"], proj.outer_cz, wp.float64(void_thr), 2, nx, ny, nz], device=_DEV)
+        void_diag_scale = float(hx) / float(rho_l)
+        wp.launch(_mg_void_diag_rhs_kernel, dim=n0,
+                  inputs=[mc["phi_c"], proj.outer_diag, proj.b, proj.x,
+                          wp.float64(void_diag_scale), wp.float64(void_thr), n0], device=_DEV)
+    if s_div_w is not None:
+        wp.launch(_mg_add_div_sink_rhs_kernel, dim=n0,
+                  inputs=[proj.b, s_div_w, wp.float64(vol / float(dt)), n0], device=_DEV)
+    proj._build_mg_levels_from_outer(galerkin=single_void)
 
-    if not open_top_p:
+    if (not open_top_p) and (not single_void):
         wp.launch(_sum_reduce_p1_f64, dim=_RED_THREADS,
                   inputs=[proj.b, proj.red_buf, n0, _RED_THREADS], device=_DEV)
         wp.launch(_reduce_p2_f64, dim=1,
@@ -2679,22 +2965,36 @@ def run_fused_visc_mg_device(
         except Exception:
             proj.graph_ok = False
     iters = 0
-    res = 1.0
-    if b0 > 0.0:
+    res = 0.0
+    if not np.isfinite(b0) or b0 < 0:
+        raise FloatingPointError("Invalid pressure RHS norm")
+    if b0 == 0.0:
+        proj.x.zero_()
+    else:
+        # Convert the divergence budget into an absolute L2 residual bound.
+        # The measured post-projection Linf divergence remains a separate gate.
+        tol = projection_rtol
+        if single_void:
+            tol = min(tol, 0.5e-5 * vol / (float(dt) * b0))
         while iters < maxiter:
-            if proj.graph is not None and proj.graph_ok:
+            count = min(proj.block, maxiter - iters)
+            if proj.graph is not None and proj.graph_ok and count == proj.block:
                 wp.capture_launch(proj.graph)
             else:
-                for _ in range(proj.block):
+                for _ in range(count):
                     proj.iteration()
-            iters += proj.block
+            iters += count
             res = float(proj.res.numpy()[0])
-            if res < projection_rtol:
+            if not np.isfinite(res) or res < 0:
+                raise FloatingPointError(f"Invalid pressure residual at iteration {iters}")
+            if res <= tol:
                 break
+        if res > tol:
+            raise RuntimeError(f"Pressure PCG failed after {iters} iterations, residual={res:.3e}, tol={tol:.3e}")
     t_cg = time.perf_counter() - t2
 
     t3 = time.perf_counter()
-    if not open_top_p:
+    if (not open_top_p) and (not single_void):
         wp.launch(_sum_reduce_p1_f64, dim=_RED_THREADS,
                   inputs=[proj.x, proj.red_buf, n0, _RED_THREADS], device=_DEV)
         wp.launch(_reduce_p2_f64, dim=1,
@@ -2706,7 +3006,11 @@ def run_fused_visc_mg_device(
               inputs=[mc["u_f"], proj.x, mc["jump_f"], mc["rho_eff_f"],
                       mc["dist"], mc["left"], mc["right"],
                       wp.float64(float(dt)), int(nf)], device=_DEV)
-    if open_top_p:
+    if single_void:
+        wp.launch(_mg_void_zero_u_kernel, dim=nf,
+                  inputs=[mc["blocked"], mc["phi_c"], mc["u_f"], mc["left"], mc["right"],
+                          wp.float64(void_thr), int(nf)], device=_DEV)
+    if open_top_p and (not single_void):
         wp.launch(_fs_open_top_update_uz_kernel, dim=nx * ny,
                   inputs=[mc["uz_top"], proj.x, mc["rho_c"],
                           wp.float64(float(dt)), wp.float64(hz), nx, ny, nz], device=_DEV)
@@ -2714,6 +3018,12 @@ def run_fused_visc_mg_device(
                   inputs=[mc["u_f"], mc["uz_top"], mc["area"], mc["volume"],
                           mc["idx_x"], mc["idx_y"], mc["idx_z"],
                           proj.red_buf, wp.float64(area_top), nx, ny, nz, _RED_THREADS], device=_DEV)
+    elif single_void:
+        # QA Fix #3: Measure incompressibility strictly over metal cells (phi >= void_thr)
+        wp.launch(_mg_div_linf_metal_p1_kernel, dim=_RED_THREADS,
+                  inputs=[mc["phi_c"], mc["u_f"], mc["area"], mc["volume"],
+                          mc["idx_x"], mc["idx_y"], mc["idx_z"],
+                          proj.red_buf, wp.float64(void_thr), nx, ny, nz, _RED_THREADS], device=_DEV)
     else:
         wp.launch(_mg_div_linf_p1_kernel, dim=_RED_THREADS,
                   inputs=[mc["u_f"], mc["area"], mc["volume"],

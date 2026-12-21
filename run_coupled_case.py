@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from lpbf_ops.coupled_step import (CoupledLPBFConfig, TC4MaterialCard,      # noqa: E402
                                    coupled_free_surface_step)
+from lpbf_ops.void_mode import check_void_options, void_baseline, void_mode, void_threshold
 from lpbf_ops.faces import build_uniform                                    # noqa: E402
 from lpbf_ops.metrics import (grid_energy, interface_height_um,             # noqa: E402
                               pool_envelope_um, surface_trend)
@@ -56,19 +57,23 @@ def write_paraview_vtk(path, centers, phi, T, p, u, fl, material, nx, ny, nz, dx
         ],
         axis=-1,
     ).reshape(n, 3)
+    order = np.arange(n).reshape(nx, ny, nz).ravel(order="F")
     speed = np.linalg.norm(u_c, axis=1)
+    melted = np.asarray(T).ravel() >= material.T_liq
+    if void_mode():
+        melted &= np.asarray(phi).ravel() > 0.5
     scalars = {
         "phi": np.asarray(phi, dtype=float).ravel(),
         "temperature_K": np.asarray(T, dtype=float).ravel(),
         "pressure_Pa": np.asarray(p, dtype=float).ravel(),
         "liquid_fraction": np.asarray(fl, dtype=float).ravel(),
-        "melted": (np.asarray(T, dtype=float).ravel() >= material.T_liq).astype(float),
+        "melted": melted.astype(float),
         "speed_m_s": speed,
     }
 
     with path.open("w", encoding="utf-8", newline="\n") as fh:
         fh.write("# vtk DataFile Version 3.0\n")
-        fh.write("LPBF coupled VOF-CFD snapshot\n")
+        fh.write("LPBF coupled VOF-CFD snapshot order=F\n")
         fh.write("ASCII\n")
         fh.write("DATASET STRUCTURED_POINTS\n")
         fh.write(f"DIMENSIONS {nx} {ny} {nz}\n")
@@ -77,10 +82,10 @@ def write_paraview_vtk(path, centers, phi, T, p, u, fl, material, nx, ny, nz, dx
         fh.write(f"POINT_DATA {n}\n")
         for name, arr in scalars.items():
             fh.write(f"SCALARS {name} float 1\nLOOKUP_TABLE default\n")
-            fh.write("\n".join(f"{float(v):.7g}" for v in arr))
+            fh.write("\n".join(f"{float(v):.7g}" for v in arr[order]))
             fh.write("\n")
         fh.write("VECTORS velocity_m_s float\n")
-        for vx, vy, vz in u_c:
+        for vx, vy, vz in u_c[order]:
             fh.write(f"{vx:.7g} {vy:.7g} {vz:.7g}\n")
 
 
@@ -123,8 +128,13 @@ def instant_pool_metrics_um(phi: np.ndarray, T: np.ndarray, dx: float, dy: float
                             n_metal: int, t_liq: float, half_y: bool = False) -> tuple[float, float, float]:
     """Return (keyhole_depth_um, melt_depth_um, melt_width_um) relative to initial metal top."""
     z0 = n_metal * dz
-    col_h = np.sum(phi, axis=2) * dz
-    kh_depth_um = max(0.0, float(z0 - col_h.min()) * 1e6)
+    from scipy.ndimage import binary_propagation
+    gas = phi < 0.5
+    seed = np.zeros_like(gas)
+    seed[:, :, -1] = gas[:, :, -1]
+    connected = binary_propagation(seed, mask=gas)
+    levels = np.flatnonzero(connected.any(axis=(0, 1)))
+    kh_depth_um = max(0, n_metal - int(levels[0])) * dz * 1e6 if levels.size else 0.0
 
     melted = (phi > 0.5) & (T >= t_liq)
     if not np.any(melted):
@@ -315,6 +325,11 @@ def main() -> int:
     ap.add_argument("--no-freeze-solid", action="store_true",
                     help="Disable artificial solid-column VOF rollback (essential for mass/energy conservation on powder beds)")
     args = ap.parse_args()
+    if args.graph_block <= 0 or not math.isfinite(args.dt) or args.dt <= 0 or args.steps <= 0:
+        ap.error("graph-block, dt and steps must be positive")
+    if args.adaptive_dt and not (0 < args.dt_min <= args.dt_max < math.inf and 0 < args.cfl_target < math.inf
+                                 and (args.target_time_us is None or 0 < args.target_time_us < math.inf)):
+        ap.error("invalid time step limits, target time or CFL")
 
     cfg_data = json.loads(Path(args.config).read_text(encoding="utf-8-sig"))
     power_w = float(cfg_data.get("power_W", 300.0))
@@ -362,7 +377,9 @@ def main() -> int:
         print(f"[SCAN PATH] Loaded {len(scan_path_data.get('segments', []))} segments from "
               f"{Path(args.scan_path_json).name} (laser_off={scan_path_data.get('laser_off_us')} us)", flush=True)
     T = np.full((nx, ny, nz), T0_init, dtype=float)
-    T_peak = T.copy()
+    T_peak = np.where(phi > 0.5, T, 0.0)
+    initial_bottom = phi[:, :, :2].copy()
+    initial_volume = float(phi.sum()) * dx * dy * dz
     p = np.zeros(nx * ny * nz, dtype=float)
     u = (
         np.zeros((nx + 1, ny, nz), dtype=float),
@@ -477,7 +494,21 @@ def main() -> int:
         opt_k = 4.4
         opt_k_solid = args.k_solid
     wavelength_nm = float(cfg_data.get("wavelength_nm", 1064.0)) if args.physics_from_config else 1064.0
+    drude = None
+    if void_mode():
+        from lpbf_ops.drude import read_drude
+        card_data = json.loads(Path(card_path).read_text(encoding="utf-8-sig"))
+        drude = read_drude(cfg_data if args.physics_from_config else {}, card_data)
+        if drude is not None:
+            if flow_cfg.laser_mode == "beer_lambert":
+                raise ValueError("Drude optics requires single-phase ray tracing")
+            # Startup log and constant-index fallback at the initial temperature.
+            t_ref = float(cfg_data.get("T0_K", 300.))
+            opt_n, opt_k = drude.nk(wavelength_nm, t_ref)
+            opt_k_solid = None
+            print(f"[Drude] wavelength_nm={wavelength_nm} reference_K={t_ref} {drude}")
     laser_params = RayTraceLaserParameters(
+        drude=drude,
         power_w=power_w,
         r0_m=r0_m,
         ry_m=ry_m,
@@ -512,6 +543,63 @@ def main() -> int:
     y0_beam = 0.0 if args.half_y else 0.50 * ny * dy
     beam_clamp = None if args.no_beam_clamp else 0.80 * nx * dx
 
+    print("=" * 78)
+    print(f"LPBF VOF-CFD COUPLED SOLVER | Case: {cfg_data.get('case_id', Path(args.config).stem)}")
+    print(f"Grid: {nx}x{ny}x{nz} (dx={args.dx_um:.1f} um) | P={power_w:.0f} W, V={speed_m_s*1e3:.0f} mm/s")
+    print(f"Backend: {'NVIDIA Warp GPU/JIT' if WARP_AVAILABLE else 'Vectorised NumPy/SciPy Reference'}")
+    print(f"sigma={flow_cfg.sigma:.3f} N/m | dt={args.dt:.3g} s | dt_cap(Brackbill)={math.sqrt((flow_cfg.rho_liquid + flow_cfg.rho_gas) * dx**3 / (4.0 * math.pi * max(flow_cfg.sigma, 1e-30))) if flow_cfg.sigma > 0 else float('inf'):.3g} s")
+    print(f"IBF recoil_in_gfm={flow_cfg.recoil_in_gfm} | Hysing capillary_theta={flow_cfg.capillary_theta:.3f} | projection={flow_cfg.projection}")
+    clamp_str = "none" if beam_clamp is None else f"{beam_clamp * 1e6:.1f} um"
+    print(f"Beam x0={x0_beam*1e6:.1f} um, y0={y0_beam*1e6:.1f} um, clamp={clamp_str} | bottom_T={flow_cfg.bottom_temperature_K}")
+    want_gpu_resident = bool(args.gpu_resident) or (os.environ.get("LPBF_GPU_RESIDENT", "0").strip() == "1")
+    use_gpu_resident = want_gpu_resident and can_use_gpu_resident(flow_cfg)
+    single = void_mode()
+    open_top = os.getenv("LPBF_OPEN_TOP_P", "0").strip() == "1"
+    check_void_options(use_gpu_resident, open_top, float(os.getenv("LPBF_VAPOR_COND_TAU_US", "0") or "0") > 0)
+    aligned = os.getenv("LPBF_CELL_ALIGNED_RAYS", "1") != "0"
+    settings = dict(single_phase_void=single, void_threshold=void_threshold() if single else None,
+                    open_top=open_top, resident=use_gpu_resident, recoil_in_gfm=flow_cfg.recoil_in_gfm,
+                    laser_mode=flow_cfg.laser_mode, n_metal=n_metal, shape=[nx, ny, nz],
+                    dx_um=args.dx_um, half_y=args.half_y, graph_block=args.graph_block,
+                    ray_subcell=max(1, int(os.getenv("LPBF_RAY_SUBCELL", "2"))) if aligned else None,
+                    rays_per_axis=None if aligned else args.rays_per_axis,
+                    density_gate=not single and os.getenv("LPBF_ADVECT_RHO_GATE", "0") == "1",
+                    low_phi_gate=not single and os.getenv("LPBF_GFM_LOWPHI_GATE", "0") == "1")
+    # Keep the inputs needed to check whether two runs really share the same controls.
+    settings.update(config=Path(args.config).name, material=Path(card_path).name,
+                    rho_gas=flow_cfg.rho_gas, mushy_C=flow_cfg.mushy_C,
+                    audit_stride=args.audit_stride, vtk_stride=args.vtk_stride,
+                    dt=args.dt, adaptive=args.adaptive_dt, dt_min=args.dt_min, dt_max=args.dt_max,
+                    cfl_target=args.cfl_target, projection_rtol=flow_cfg.projection_rtol,
+                    viscous_rtol=flow_cfg.viscous_rtol,
+                    controls={k: os.getenv("LPBF_" + k) for k in (
+                        "MU_OF_T", "RAY_SMOOTH_PASSES", "DRAG_GAS_HARMONIC", "MOMENTUM_ADVECTION",
+                        "TOP_SPATTER_OUTFLOW", "EVAP_MODEL", "PLUME_ATTEN_M", "OPT_TEMP_DRUDE",
+                        "HYBRID_3D_CURV", "MARANGONI_3D", "SIGMA_OF_T")})
+    if drude is not None:
+        settings.update(optical_model="drude", wavelength_nm=wavelength_nm, drude=vars(drude))
+    if single:
+        requested = settings["controls"]["PLUME_ATTEN_M"]
+        baseline = void_baseline()
+        settings.update(void_baseline="2280832" if baseline else "plic",
+                        ray_geometry="iso_phi" if baseline else "plic",
+                        height_refinement=not baseline, warp_precision=args.warp_precision,
+                        max_bounces=args.max_bounces)
+        settings.update(plume_model="off", requested_plume_atten_m=requested)
+        settings["controls"]["PLUME_ATTEN_M"] = "0"
+        if requested not in (None, "", "0", "0.0"):
+            print("[Void] Ignoring LPBF_PLUME_ATTEN_M: void temperature is not a vapor field")
+    print("[Effective options]", json.dumps(settings))
+    if flow_cfg.recoil_in_gfm:
+        print("[GFM] CSF recoil smoothing, interface weighting and spatter guard do not apply")
+    if single and not (0 < flow_cfg.projection_rtol < 1 and 0 < flow_cfg.viscous_rtol < 1):
+        ap.error("single-phase solver tolerances must be strictly between 0 and 1")
+    if single:
+        print("[Void] Liquid inertia, shared solid face constraints, no substrate refill")
+    gpu_state = GPUResidentState.from_numpy(phi, T, u, p, mesh, material, flow_cfg) if use_gpu_resident else None
+    print(f"[GPU RESIDENT] requested={want_gpu_resident} active={use_gpu_resident}", flush=True)
+    print("=" * 78)
+
     vtk_dir = Path(args.vtk_dir).resolve() if args.vtk_dir else None
     vtk_frames: list[tuple[float, str]] = []
     if vtk_dir is not None:
@@ -529,22 +617,14 @@ def main() -> int:
         diag_csv.parent.mkdir(parents=True, exist_ok=True)
         diag_csv.write_text("", encoding="utf-8", newline="\n")
 
-    print("=" * 78)
-    print(f"LPBF VOF-CFD COUPLED SOLVER | Case: {cfg_data.get('case_id', Path(args.config).stem)}")
-    print(f"Grid: {nx}x{ny}x{nz} (dx={args.dx_um:.1f} um) | P={power_w:.0f} W, V={speed_m_s*1e3:.0f} mm/s")
-    print(f"Backend: {'NVIDIA Warp GPU/JIT' if WARP_AVAILABLE else 'Vectorised NumPy/SciPy Reference'}")
-    print(f"sigma={flow_cfg.sigma:.3f} N/m | dt={args.dt:.3g} s | dt_cap(Brackbill)={math.sqrt((flow_cfg.rho_liquid + flow_cfg.rho_gas) * dx**3 / (4.0 * math.pi * max(flow_cfg.sigma, 1e-30))) if flow_cfg.sigma > 0 else float('inf'):.3g} s")
-    print(f"IBF recoil_in_gfm={flow_cfg.recoil_in_gfm} | Hysing capillary_theta={flow_cfg.capillary_theta:.3f} | projection={flow_cfg.projection}")
-    clamp_str = "none" if beam_clamp is None else f"{beam_clamp * 1e6:.1f} um"
-    print(f"Beam x0={x0_beam*1e6:.1f} um, y0={y0_beam*1e6:.1f} um, clamp={clamp_str} | bottom_T={flow_cfg.bottom_temperature_K}")
-    want_gpu_resident = bool(args.gpu_resident) or (os.environ.get("LPBF_GPU_RESIDENT", "0").strip() == "1")
-    use_gpu_resident = want_gpu_resident and can_use_gpu_resident(flow_cfg)
-    gpu_state = GPUResidentState.from_numpy(phi, T, u, p, mesh, material, flow_cfg) if use_gpu_resident else None
-    print(f"[GPU RESIDENT] requested={want_gpu_resident} active={use_gpu_resident}", flush=True)
-    print("=" * 78)
-
     phi_snaps = []
     step_indices = []
+    sample_times = []
+    totals = {}
+    peak_record = None
+    max_pressure = max_viscous = max_vof_cfl = 0.0
+    abs_heat = abs_volume = heat_scale = 0.0
+    optical_samples = 0
     max_energy_err = 0.0
     max_vol_drift = 0.0
     max_div = 0.0
@@ -555,6 +635,7 @@ def main() -> int:
     t0 = time.perf_counter()
     target_time_s = (float(args.target_time_us) * 1e-6 if args.target_time_us is not None
                      else float(args.steps) * float(args.dt))
+    time_tol = min(1e-15, target_time_s * 1e-10)
     dt_cur = float(args.dt)
     t_sim = 0.0
     step = 0
@@ -562,7 +643,7 @@ def main() -> int:
     max_steps_cap = int(args.steps) if not args.adaptive_dt else max(int(args.steps), int(math.ceil(target_time_s / max(float(args.dt_min), 1e-12))) + 10)
     while True:
         if args.adaptive_dt:
-            if t_sim >= target_time_s - 1e-15 or step >= max_steps_cap:
+            if t_sim >= target_time_s - time_tol or step >= max_steps_cap:
                 break
             dt_step = min(dt_cur, target_time_s - t_sim)
         else:
@@ -594,10 +675,10 @@ def main() -> int:
 
         t_sim_next = t_sim + dt_step
         audit_stride = max(1, int(args.audit_stride))
-        is_last = (t_sim_next >= target_time_s - 1e-15 or step >= max_steps_cap) if args.adaptive_dt else (step == args.steps)
+        is_last = (t_sim_next >= target_time_s - time_tol or step >= max_steps_cap) if args.adaptive_dt else (step == args.steps)
         do_audit = (step == 1 or is_last or (step % audit_stride == 0))
         do_vtk = (vtk_dir is not None and (step % max(1, args.vtk_stride) == 0 or is_last))
-        need_full = bool(do_audit or do_vtk)
+        need_full = do_audit
 
         if gpu_state is not None:
             diag = gpu_state.step(
@@ -607,9 +688,12 @@ def main() -> int:
                 need_full_diag=need_full,
             )
             t_sim = t_sim_next
-            has_host_snapshot = need_full
-            if need_full:
+            has_host_snapshot = do_vtk
+            if do_vtk:
                 phi, T, fl, u, p = gpu_state.snapshot_to_numpy()
+            elif do_audit:
+                phi = gpu_state.phi.numpy().reshape(gpu_state.shape)
+                T = gpu_state.T.numpy().reshape(gpu_state.shape)
         else:
             phi, T, fl, u, p, diag = coupled_free_surface_step(
                 mesh=mesh,
@@ -624,21 +708,62 @@ def main() -> int:
                 pressure=p,
             )
             t_sim = t_sim_next
-            T_peak = np.maximum(T_peak, T)
+            np.maximum(T_peak, T, out=T_peak, where=phi > 0.5)
 
         if do_audit:
-            phi_snaps.append(phi.copy())
+            phi_snaps.append(interface_height_um(phi, dz))
+            sample_times.append(t_sim)
             step_indices.append(step)
 
-        e_err = diag["laser"].get("energy_balance_error_W", 0.0)
+        has_optical_error = "energy_balance_error_W" in diag["laser"]
+        optical_samples += int(has_optical_error)
+        if single and flow_cfg.laser_mode == "raytrace" and step_laser is not None and not has_optical_error:
+            raise RuntimeError("Missing ray energy balance")
+        e_err = abs(diag["laser"].get("energy_balance_error_W", 0.0))
         v_drift = diag["vof_adv_relative_drift"]
         div_val = diag["div_linf"]
         max_energy_err = max(max_energy_err, e_err)
         max_vol_drift = max(max_vol_drift, v_drift)
         max_div = max(max_div, div_val)
-        cfl_now = diag["u_max_m_s"] * dt_step / dx
+        vof_cfl = diag["vof_courant_max"] / max(1, diag["vof_substeps"])
+        cfl_now = diag.get("momentum_cfl", diag["u_max_m_s"] * dt_step / dx)
         max_cfl = max(max_cfl, cfl_now)
+        max_vof_cfl = max(max_vof_cfl, vof_cfl)
         eta_now = diag["laser"].get("effective_absorptivity", 0.0)
+        balance = diag.get("balance") or {}
+        pres = diag.get("pressure_rel_residual", 0.0)
+        visc = diag.get("viscous_rel_residual", 0.0)
+        if not all(map(math.isfinite, (pres, visc, e_err, v_drift, div_val, cfl_now, vof_cfl,
+                                       eta_now, diag["T_max_K"], *balance.values()))):
+            raise FloatingPointError(f"Non-finite diagnostics at step {step}")
+        max_pressure = max(max_pressure, pres)
+        max_viscous = max(max_viscous, visc)
+        if single:
+            if step == 1:
+                totals["heat_before_J"] = balance["heat_before_J"]
+                heat_scale = abs(balance["heat_before_J"])
+            totals["heat_after_J"] = balance["heat_after_J"]
+            if diag["T_max_K"] > totals.get("peak_T_K", -math.inf):
+                totals["peak_T_K"] = diag["T_max_K"]
+                peak_record = dict(step=step, t_us=t_sim * 1e6, T_K=float(diag["T_max_K"]))
+                # Record rare excursions even when this is neither a VTK nor an audit step.
+                if diag["T_max_K"] > 6000.0:
+                    hot_T = T if do_audit or do_vtk else gpu_state.T.numpy().reshape(gpu_state.shape)
+                    hot_phi = phi if do_audit or do_vtk else gpu_state.phi.numpy().reshape(gpu_state.shape)
+                    idx = np.unravel_index(np.argmax(hot_T), hot_T.shape)
+                    peak_record.update(ijk=list(map(int, idx)), phi_end=float(hot_phi[idx]))
+                    print("[Peak] " + json.dumps(peak_record), flush=True)
+            totals["ray_cutoff_J"] = totals.get("ray_cutoff_J", 0.0) + dt_step * diag["laser"].get("cutoff_power_W", 0.0)
+            for key, value in balance.items():
+                if key in ("above_table_J", "below_table_J"):
+                    # Instantaneous inventories, not fluxes. Never sum across steps.
+                    totals["peak_" + key] = max(totals.get("peak_" + key, 0.0), value)
+                elif key not in ("heat_before_J", "heat_after_J"):
+                    totals[key] = totals.get(key, 0.0) + value
+            heat_scale += sum(abs(balance[k]) for k in
+                              ("laser_J", "bottom_J", "gas_exchange_J", "exit_J", "evaporation_J"))
+            abs_heat += abs(balance["heat_residual_J"])
+            abs_volume += abs(balance["volume_residual_m3"])
         eta_series.append(eta_now)
         if do_audit:
             clearance = metal_clearance_um(phi, T, centers, nx * ny * nz,
@@ -699,12 +824,22 @@ def main() -> int:
                 "dV_V": diag["vof_adv_relative_drift"],
                 "dV_V_net": diag.get("vof_net_relative_drift", diag["vof_adv_relative_drift"]),
                 "CFL_adv": cfl_now,
+                "CFL_vof_substep": vof_cfl,
+                "momentum_substeps": diag.get("momentum_substeps"),
+                "pressure_rel_residual": diag.get("pressure_rel_residual"),
+                "viscous_rel_residual": diag.get("viscous_rel_residual"),
+                "column_deficit_um": max(0.0, n_metal - float(phi.sum(axis=2).min())) * dz * 1e6,
+                "optical_error_W": e_err if has_optical_error else None,
+                "n_rays": diag["laser"].get("n_rays", 0),
+                "plume_scale": diag["laser"].get("plume_scale"),
+                **({"P_ray_cutoff_W": diag["laser"].get("cutoff_power_W", 0.0)} if single else {}),
+                **balance,
                 "CFL_vof_max": diag["vof_courant_max"],
                 "clear_x_max_um": clearance["x_max"],
                 "clear_y_min_um": clearance["y_min"],
                 "clear_y_max_um": clearance["y_max"],
                 "clear_z_min_um": clearance["z_min"],
-                "dt_over_dt_cap": (args.dt / math.sqrt((flow_cfg.rho_liquid + flow_cfg.rho_gas) * dx**3 / (4.0 * math.pi * flow_cfg.sigma))
+                "dt_over_dt_cap": (dt_step / math.sqrt((flow_cfg.rho_liquid + flow_cfg.rho_gas) * dx**3 / (4.0 * math.pi * flow_cfg.sigma))
                                    if flow_cfg.sigma > 0 else 0.0),
                 "liquid_cells": diag["liquid_cells"],
                 "melted_all_cells": diag["melted_all_cells"],
@@ -732,8 +867,8 @@ def main() -> int:
             vtk_frames.append((t_sim, frame.name))
 
         if args.adaptive_dt:
-            u_m = max(float(diag["u_max_m_s"]), 1e-6)
-            dt_cand = float(args.cfl_target) * dx / u_m
+            rate = diag.get("momentum_rate_s", diag["u_max_m_s"] / dx)
+            dt_cand = float(args.cfl_target) / max(rate, 1e-12)
             dt_cur = min(float(args.dt_max), max(float(args.dt_min), min(dt_cand, 1.25 * dt_step)))
 
         if do_audit or not args.adaptive_dt and args.audit_stride == 1:
@@ -751,24 +886,34 @@ def main() -> int:
             phi, T, fl, u, p = gpu_state.snapshot_to_numpy()
         T_peak = gpu_state.T_peak_to_numpy()
     elapsed = time.perf_counter() - t0
-    trend = surface_trend(phi_snaps, step_indices, args.dt, dz)
+    trend = surface_trend(phi_snaps, step_indices, args.dt, dz, times_s=sample_times)
     h_final = interface_height_um(phi, dz)
     ge_final = grid_energy(h_final)
     env = pool_envelope_um(T_peak, centers, iso_K=material.T_liq, y_symmetry=bool(args.half_y),
-                           z_top=n_metal * dz)
+                           z_top=n_metal * dz, cell_width_m=dy if single else None)
     env_metal = pool_envelope_um(T, centers, iso_K=material.T_liq, y_symmetry=bool(args.half_y),
-                                 z_top=n_metal * dz, mask=phi > 0.5)
+                                 z_top=n_metal * dz, mask=phi > 0.5, cell_width_m=dy if single else None)
 
     print("-" * 78)
     print("4-TIER CORRECTNESS & CONSERVATION AUDIT")
     print("-" * 78)
-    g1_ok = (max_energy_err < 1e-11) and (max_vol_drift < 1e-11) and (max_div < 1e-5)
-    g2_ok = bool(np.all(phi[:, :, :2] == 1.0))
+    heat_rel = abs_heat / max(heat_scale, 1e-30)
+    volume_rel = abs_volume / max(initial_volume, 1e-30)
+    g_balance = not single or (heat_rel < 1e-8 and volume_rel < 1e-8)
+    g1_ok = (max_energy_err < 1e-11 and max_vol_drift < 1e-11 and max_div < 1e-5 and g_balance)
+    g2_ok = bool(np.allclose(phi[:, :, :2], initial_bottom, atol=1e-12, rtol=0))
+    if single:
+        if totals.get("peak_above_table_J", 0.0) > 0.0 or totals.get("peak_below_table_J", 0.0) > 0.0:
+            print(f"[WARNING] Extrapolated enthalpy. Peak T={totals['peak_T_K']:.2f} K, "
+                  f"peak excess={totals['peak_above_table_J']:.4e} J, "
+                  f"peak deficit={totals['peak_below_table_J']:.4e} J. Check material validity.")
+        print(f"[Balance] cumulative absolute residuals: volume={volume_rel:.3e}, heat={heat_rel:.3e}")
     g3_ok = trend["ok_until_us"] is None or ge_final <= 0.35
 
+    optical_summary = f"{max_energy_err:.2e} W" if optical_samples else "N/A"
     print(f"[Gate 1] Conservation & Incompressibility : {'PASS' if g1_ok else 'FAIL'} "
-          f"(max |dE|={max_energy_err:.2e} W, max |dV/V|={max_vol_drift:.2e}, max |div u|={max_div:.2e})")
-    print(f"[Gate 2] Solid Substrate Pinning (phi=1)  : {'PASS' if g2_ok else 'FAIL'} "
+          f"(max optical error={optical_summary}, max |dV/V|={max_vol_drift:.2e}, max |div u|={max_div:.2e})")
+    print(f"[Gate 2] Solid Substrate Pinning (initial)  : {'PASS' if g2_ok else 'FAIL'} "
           f"(bottom min phi={phi[:, :, :2].min():.6f})")
     print(f"[Gate 3] Spectral Surface Quality (FFT)   : {'PASS' if g3_ok else 'WARN'} "
           f"(usable_until={trend['ok_until_us'] or 'ALL'} us, relief={h_final.max()-h_final.min():.3f} um)")
@@ -781,31 +926,65 @@ def main() -> int:
     mid_eta = eta_series[n_eta // 4: 3 * n_eta // 4] if n_eta >= 4 else eta_series
     eta_mean = float(np.mean(mid_eta)) if mid_eta else 0.0
     eta_range = float(np.max(mid_eta) - np.min(mid_eta)) if mid_eta else 0.0
-    g_cfl = bool(max_cfl < 0.5)
+    g_cfl = bool(max_cfl < 0.5 and max_vof_cfl <= flow_cfg.max_vof_cfl + 1e-12)
     g_div = bool(max_div < 1e-5)
+    if single:
+        # Check the union over all time steps, including unsampled excursions.
+        # T_peak already includes the metal mask at the time of each peak.
+        melted_ever = T_peak >= material.T_liq
+        min_clearance = metal_clearance_um(melted_ever, T_peak, centers, nx * ny * nz,
+                                           material.T_liq, nx * dx, ny * dy)
+        x_layers = np.flatnonzero(melted_ever.any(axis=(1, 2)))
+        min_clearance["x_min"] = (x_layers[0] + 0.5) * args.dx_um if x_layers.size else float("inf")
     g_clear = bool(all(v >= 3.0 * args.dx_um for k, v in min_clearance.items() if not (args.half_y and k == "y_min")))
-    g_eta = bool(abs(eta_mean - eta_cfg) <= 0.02 and eta_range <= 0.01)
+    if flow_cfg.laser_mode == "raytrace":
+        g_eta = None
+    elif single:
+        # The finite domain (including a symmetry half) can intercept only part of the beam.
+        g_eta = bool(0 <= flow_cfg.laser_eta <= 1 and
+                     all(0 <= eta <= flow_cfg.laser_eta + 1e-12 for eta in eta_series))
+    else:
+        g_eta = bool(abs(eta_mean - flow_cfg.laser_eta) <= 0.02 and eta_range <= 0.01)
+    completed = not args.adaptive_dt or t_sim >= target_time_s - time_tol
+    passed = bool(g1_ok and g2_ok)
+    if single:
+        passed = bool(passed and completed and g_cfl and g_div and g_clear and g_eta is not False)
     print("-" * 78)
     print("ENGINEERING AUDIT GATES")
     print(f"[Gate A] CFL_adv < 0.5                       : {'PASS' if g_cfl else 'FAIL'} (max={max_cfl:.3g})")
     print(f"[Gate B] max |div u| < 1e-5                  : {'PASS' if g_div else 'FAIL'} (max={max_div:.2e})")
+    if single:
+        print(f"[Clearance] x_min={min_clearance['x_min']:.1f} um, y_min symmetry={args.half_y}")
     print(f"[Gate C] metal pool >= 3dx from boundaries   : {'PASS' if g_clear else 'FAIL'} "
           f"(x_max={min_clearance['x_max']:.1f}, y_min={min_clearance['y_min']:.1f}, "
           f"y_max={min_clearance['y_max']:.1f}, z_min={min_clearance['z_min']:.1f} um)")
-    print(f"[Gate D] eta_eff stable near {eta_cfg:.4f}       : {'PASS' if g_eta else 'FAIL'} "
-          f"(mid mean={eta_mean:.4f}, range={eta_range:.4f})")
+    eta_status = "N/A (dynamic ray tracing)" if g_eta is None else ("PASS" if g_eta else "FAIL")
+    print(f"[Gate D] eta_eff {eta_status} (mid mean={eta_mean:.4f}, range={eta_range:.4f})")
 
     audit = {
+        **({"peak_temperature": peak_record} if single else {}),
+        "passed": passed, "completed": completed, "settings": settings,
+        "steps": step, "t_s": t_sim, "gate_conservation": g1_ok, "gate_substrate": g2_ok,
+        "optical_samples": optical_samples,
+        "max_optical_error_W": max_energy_err if optical_samples else None,
+        "max_adv_relative_drift": max_vol_drift,
+        "max_pressure_rel_residual": max_pressure if use_gpu_resident else None,
+        "max_viscous_rel_residual": max_viscous if use_gpu_resident else None,
+        "max_vof_substep_cfl": max_vof_cfl, "balance": totals if single else None,
+        "absolute_heat_residual_relative": heat_rel if single else None,
+        "absolute_volume_residual_relative": volume_rel if single else None,
+        "surface_usable_until_us": trend["ok_until_us"], "peak_envelope": env,
         "gate_cfl": g_cfl, "max_cfl": max_cfl,
         "gate_div": g_div, "max_div": max_div,
-        "gate_clearance": g_clear, "min_clearance_um": min_clearance,
-        "gate_eta": g_eta, "eta_target": eta_cfg,
+        "gate_clearance": g_clear, "min_clearance_um": {k: v if math.isfinite(v) else None for k, v in min_clearance.items()},
+        "gate_eta": g_eta, "eta_target": flow_cfg.laser_eta if not single and g_eta is not None else None,
+        "eta_upper_bound": flow_cfg.laser_eta if single and g_eta is not None else None,
         "eta_mid_mean": eta_mean, "eta_mid_range": eta_range,
         "wall_s": elapsed,
     }
     if diag_csv is not None:
         audit_path = diag_csv.with_name(diag_csv.stem + "_audit.json")
-        audit_path.write_text(json.dumps(audit, indent=2), encoding="utf-8")
+        audit_path.write_text(json.dumps(audit, indent=2, allow_nan=False), encoding="utf-8")
         print(f"[Audit] {audit_path}")
     if diag_csv is not None and diag_rows:
         print(f"[Diagnostics] {len(diag_rows)} streamed rows -> {diag_csv}")
@@ -821,7 +1000,7 @@ def main() -> int:
             fh.write('</VTKFile>\n')
         print(f"[ParaView] {len(vtk_frames)} frames exported -> {pvd}")
     print("=" * 78)
-    return 0 if (g1_ok and g2_ok) else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

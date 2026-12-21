@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "description": "Argonne APS Ti-6Al-4V bare-plate single-track scan path (310 W, 600 mm/s, x: 120->720 um, y=0 symmetry, 0->1000 us on, cool to 1200 us)",
+  "laser_off_us": 1000.0,
+  "total_incident_energy_J": 0.31,
+  "segments": [
+    {
+      "name": "track_1",
+      "t0_us": 0.0,
+      "t1_us": 1000.0,
+      "x0_um": 120.0,
+      "y0_um": 0.0,
+      "x1_um": 720.0,
+      "y1_um": 0.0,
+      "power_W": 310.0
+    }
+  ]
+}

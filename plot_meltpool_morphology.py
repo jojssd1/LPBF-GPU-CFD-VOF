@@ -3,7 +3,7 @@
 """Zero-dependency melt-pool & keyhole morphology viewer for LPBF ASCII VTK snapshots.
 
 Reads legacy STRUCTURED_POINTS VTK files written by ``write_paraview_vtk`` in
-``run_coupled_case.py`` (C-order flattened (nx, ny, nz) fields) using only
+``run_coupled_case.py`` (legacy C-order or marked F-order (nx, ny, nz) fields) using only
 numpy + matplotlib (no pyvista/vtk required).
 
 Produces:
@@ -31,6 +31,7 @@ import matplotlib.pyplot as plt
 def read_lpbf_vtk(vtk_path: Path) -> dict:
     """Parse ASCII STRUCTURED_POINTS VTK written by run_coupled_case.write_paraview_vtk."""
     lines = vtk_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    order = "F" if "order=F" in lines[1] else "C"  # old solver snapshots had z fastest
     nx = ny = nz = 0
     origin = np.zeros(3)
     spacing = np.ones(3)
@@ -70,13 +71,13 @@ def read_lpbf_vtk(vtk_path: Path) -> dict:
             if i < len(lines) and lines[i].strip().upper().startswith("LOOKUP_TABLE"):
                 i += 1
             vals = np.fromstring(" ".join(lines[i : i + n_pts]), sep=" ", count=n_pts)
-            fields[name] = vals.reshape(shape)
+            fields[name] = vals.reshape(shape, order=order)
             i += n_pts
         elif key == "VECTORS":
             name = toks[1]
             i += 1
             vals = np.fromstring(" ".join(lines[i : i + n_pts]), sep=" ", count=3 * n_pts)
-            fields[name] = vals.reshape(nx, ny, nz, 3)
+            fields[name] = vals.reshape(-1, 3).reshape((nx, ny, nz, 3), order=order)
             i += n_pts
         else:
             i += 1

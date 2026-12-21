@@ -622,15 +622,18 @@ def advect_momentum_mac(
     uz = np.ascontiguousarray(velocity[2], dtype=np.float64)
     nx, ny, nz = ux.shape[0] - 1, ux.shape[1], ux.shape[2]
 
-    umax = max(
+    umax = sum((
         float(np.abs(ux).max()) / dx if ux.size else 0.0,
         float(np.abs(uy).max()) / dy if uy.size else 0.0,
         float(np.abs(uz).max()) / dz if uz.size else 0.0,
-    )
+    ))
     if umax * dt <= 1e-15:
         return (ux, uy, uz)
 
-    n_sub = max(1, int(math.ceil((umax * dt) / max(float(max_cfl), 0.05))))
+    # Unsplit upwind needs the sum of directional Courant numbers.
+    if not 0.0 < max_cfl <= 1.0 or not math.isfinite(umax):
+        raise ValueError("Invalid velocity or momentum CFL limit")
+    n_sub = max(1, int(math.ceil(umax * dt / max_cfl)))
     sub_dt = float(dt) / n_sub
 
     if use_warp and WARP_AVAILABLE:
@@ -701,11 +704,14 @@ def advect_momentum_mac_device(
         umax_y = float(np.abs(uy_w.numpy()).max()) if uy_w.size else 0.0
         umax_z = float(np.abs(uz_w.numpy()).max()) if uz_w.size else 0.0
 
-    umax = max(umax_x / dx, umax_y / dy, umax_z / dz)
+    umax = umax_x / dx + umax_y / dy + umax_z / dz
     if umax * dt <= 1e-15:
         return 0
 
-    n_sub = max(1, int(math.ceil((umax * dt) / max(float(max_cfl), 0.05))))
+    # Unsplit upwind needs the sum of directional Courant numbers.
+    if not 0.0 < max_cfl <= 1.0 or not math.isfinite(umax):
+        raise ValueError("Invalid velocity or momentum CFL limit")
+    n_sub = max(1, int(math.ceil(umax * dt / max_cfl)))
     sub_dt = float(dt) / n_sub
     buf = _get_mom_buffers(nx, ny, nz)
 

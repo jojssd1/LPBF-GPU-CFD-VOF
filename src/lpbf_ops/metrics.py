@@ -12,12 +12,13 @@ import numpy as np
 
 
 def pool_envelope_um(peak_temperature, centers, iso_K, y_symmetry=True,
-                     z_top=None, mask=None) -> dict:
+                     z_top=None, mask=None, cell_width_m=None) -> dict:
     """Width and depth of the region that ever exceeded iso_K.
 
     peak_temperature : per-cell maximum over the whole run [K]
     centers          : (n, 3) cell centres [m]
     mask             : optional boolean mask (e.g. phi > 0.5 for true metal)
+    cell_width_m     : if given, measure width to cell edges, like instantaneous CSV
     """
     T = np.asarray(peak_temperature, dtype=float).ravel()
     C = np.asarray(centers, dtype=float)
@@ -41,6 +42,9 @@ def pool_envelope_um(peak_temperature, centers, iso_K, y_symmetry=True,
     else:
         width = float(y.max() - y.min())
     depth = top - float(C[melt, 2].min())
+    if cell_width_m is not None:
+        width += float(cell_width_m)
+        depth = max(0.0, depth)
     return {"W_um": width * 1e6, "D_um": depth * 1e6,
             "n_cells_ever_melted": int(np.count_nonzero(melt))}
 
@@ -130,11 +134,11 @@ def roughness_cells(h, h_cell_um=5.0, kcut=20.0):
 
 
 def surface_trend(phi_snaps, steps, dt, dz, kcut=20.0, threshold=0.3,
-                  min_std_um=None, x0_cells=0):
+                  min_std_um=None, x0_cells=0, times_s=None):
     """Score a list of interface snapshots and say how long the surface stays
     usable.
 
-    phi_snaps : sequence of (nx, ny, nz) volume-fraction fields
+    phi_snaps : sequence of (nx, ny, nz) volume-fraction fields or 2D heights in um
     steps     : the step index of each snapshot
     dt        : time step [s]
     dz        : cell size [m] (used for the height field; dy is assumed equal)
@@ -181,8 +185,10 @@ def surface_trend(phi_snaps, steps, dt, dz, kcut=20.0, threshold=0.3,
     ok_until = None
     scored_started = None
     kcut_used = float(kcut)
-    for phi, step in zip(phi_snaps, steps):
-        h_full = interface_height_um(phi, dz)
+    if times_s is not None and len(times_s) != len(steps):
+        raise ValueError("one physical time required per snapshot")
+    for i, (phi, step) in enumerate(zip(phi_snaps, steps)):
+        h_full = phi if np.ndim(phi) == 2 else interface_height_um(phi, dz)
         if x0:
             if x0 >= h_full.shape[0] - 3:
                 raise ValueError("x0_cells leaves fewer than 4 columns")
@@ -194,7 +200,7 @@ def surface_trend(phi_snaps, steps, dt, dz, kcut=20.0, threshold=0.3,
         std = float(h.std())
         scored = std >= floor
         ge = grid_energy(h, kcut_used) if scored else None
-        t_us = float(step)*float(dt)*1e6
+        t_us = (float(step)*float(dt) if times_s is None else float(times_s[i]))*1e6
         if scored and scored_started is None:
             scored_started = t_us
         points.append({"step": int(step), "t_us": t_us,
