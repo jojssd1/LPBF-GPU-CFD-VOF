@@ -275,41 +275,92 @@ def render_pvd(
     frame_records: list[dict] = []
     peak_vram_mb = 0.0
 
+    # Use GPU-resident PLIC + Planck + persistent buffers when running standard metal_side on CUDA
+    use_gpu_ctx = (
+        device.startswith("cuda")
+        and WARP_AVAILABLE
+        and cfg.raytrace.temp_reconstruction == "metal_side"
+        and not cfg.raytrace.flatten_surface
+    )
+    gpu_ctx = None
+    if use_gpu_ctx:
+        from .gpu_context import VirtualIRGPUContext
+        gpu_ctx = VirtualIRGPUContext(device=device)
+
+    # Filter frames that actually need rendering so prefetch only loads uncached frames
+    todo_indices: list[int] = []
+    cached_by_idx: dict[int, dict] = {}
     for idx in sel_indices:
-        fr = frames[idx]
         npz_path = frames_dir / f"frame_{idx:05d}.npz"
         meta_path = frames_dir / f"frame_{idx:05d}.json"
         if resume and npz_path.exists() and meta_path.exists():
             rec = json.loads(meta_path.read_text(encoding="utf-8"))
             if rec.get("run_fingerprint") == run_fp:
-                frame_records.append(rec)
+                cached_by_idx[idx] = rec
                 peak_vram_mb = max(peak_vram_mb, float(rec.get("peak_vram_mb", 0.0)))
                 continue
+        todo_indices.append(idx)
+
+    # Overlap next-frame ASCII VTK reading with current-frame GPU compute & NPZ write
+    from concurrent.futures import ThreadPoolExecutor
+    only_f = ("phi", "liquid_fraction", "temperature_K")
+
+    def _load_one(fi: int):
+        return read_vtk_structured_points(frames[fi].path, skip_vectors=True, only_fields=only_f)
+
+    pref_pool = ThreadPoolExecutor(max_workers=1)
+    pref_futures: dict[int, object] = {}
+    if todo_indices:
+        pref_futures[todo_indices[0]] = pref_pool.submit(_load_one, todo_indices[0])
+
+    try:
+      for pos_i, idx in enumerate(sel_indices):
+        fr = frames[idx]
+        npz_path = frames_dir / f"frame_{idx:05d}.npz"
+        meta_path = frames_dir / f"frame_{idx:05d}.json"
+        if idx in cached_by_idx:
+            frame_records.append(cached_by_idx[idx])
+            continue
 
         tf0 = time.perf_counter()
-        snap = read_vtk_structured_points(fr.path, skip_vectors=True)
+        fut = pref_futures.pop(idx)
+        # Immediately kick off reading the NEXT uncached frame while we compute on this one
+        todo_pos = todo_indices.index(idx)
+        if todo_pos + 1 < len(todo_indices):
+            nxt_idx = todo_indices[todo_pos + 1]
+            pref_futures[nxt_idx] = pref_pool.submit(_load_one, nxt_idx)
+        snap = fut.result()
         if z_ref_fixed is None:
             from .interface import estimate_reference_surface_m
             z_ref_fixed = estimate_reference_surface_m(snap.fields["phi"], snap.dx, snap.dy, snap.dz)
-        geom = build_interface_geometry(
-            snap.fields["phi"],
-            snap.fields.get("liquid_fraction"),
-            snap.fields["temperature_K"],
-            snap.dx, snap.dy, snap.dz,
-            temp_mode=cfg.raytrace.temp_reconstruction,
-            flatten_surface=cfg.raytrace.flatten_surface,
-            z_ref_override_m=z_ref_fixed,
-            margin_m=cfg.inversion.reference_undisturbed_margin_um * 1e-6,
-        )
 
-        # R0/R1: nadir, no reflection, fixed emissivity (isotropic)
-        tr_r1 = trace_scene(geom, cfg.spectral, eps_r1, ray_nadir_0, device=device)
-        # R2: nadir, no reflection, phase-dependent emissivity (isotropic)
-        tr_r2 = trace_scene(geom, cfg.spectral, eps_r2, ray_nadir_0, device=device)
-        # R3: configured 3D view + directional emissivity, no reflection
-        tr_r3 = trace_scene(geom, cfg.spectral, cfg.emissivity, ray_r3, device=device)
-        # R4: configured 3D view + directional emissivity + multi-bounce reflection
-        tr_r4 = trace_scene(geom, cfg.spectral, cfg.emissivity, ray_r4, device=device)
+        if gpu_ctx is not None:
+            gpu_ctx.upload_frame(
+                snap.fields["phi"],
+                snap.fields.get("liquid_fraction"),
+                snap.fields["temperature_K"],
+                snap.dx, snap.dy, snap.dz,
+                cfg.spectral,
+            )
+            tr_r1 = gpu_ctx.trace(cfg.spectral, eps_r1, ray_nadir_0)
+            tr_r2 = gpu_ctx.trace(cfg.spectral, eps_r2, ray_nadir_0)
+            tr_r3 = gpu_ctx.trace(cfg.spectral, cfg.emissivity, ray_r3)
+            tr_r4 = gpu_ctx.trace(cfg.spectral, cfg.emissivity, ray_r4)
+        else:
+            geom = build_interface_geometry(
+                snap.fields["phi"],
+                snap.fields.get("liquid_fraction"),
+                snap.fields["temperature_K"],
+                snap.dx, snap.dy, snap.dz,
+                temp_mode=cfg.raytrace.temp_reconstruction,
+                flatten_surface=cfg.raytrace.flatten_surface,
+                z_ref_override_m=z_ref_fixed,
+                margin_m=cfg.inversion.reference_undisturbed_margin_um * 1e-6,
+            )
+            tr_r1 = trace_scene(geom, cfg.spectral, eps_r1, ray_nadir_0, device=device)
+            tr_r2 = trace_scene(geom, cfg.spectral, eps_r2, ray_nadir_0, device=device)
+            tr_r3 = trace_scene(geom, cfg.spectral, cfg.emissivity, ray_r3, device=device)
+            tr_r4 = trace_scene(geom, cfg.spectral, cfg.emissivity, ray_r4, device=device)
 
         # R5: apply SAME linear camera chain to both R3 (no refl) and R4 (with refl)
         t_exp_s = cfg.camera.exposure_us * 1e-6 if cfg.camera.enable_exposure else 1.0
@@ -416,6 +467,8 @@ def render_pvd(
             f"sat={rec['n_sat_px_r4']:3d} | dL_refl={rec['dL_refl_um']:+5.1f}um | {rec['elapsed_s']:.2f}s",
             flush=True,
         )
+    finally:
+        pref_pool.shutdown(wait=True)
 
     manifest = {
         "run_fingerprint": run_fp,

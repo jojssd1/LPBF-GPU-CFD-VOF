@@ -101,17 +101,27 @@ def read_vtk_structured_points(
     *,
     require_fields: tuple[str, ...] = ("phi", "temperature_K"),
     skip_vectors: bool = False,
+    only_fields: tuple[str, ...] | None = None,
 ) -> VTKSnapshot:
-    """Fast, exact reader for legacy ASCII STRUCTURED_POINTS VTK snapshots."""
+    """Fast, exact byte-slice reader for legacy ASCII STRUCTURED_POINTS VTK snapshots."""
     p = Path(vtk_path).resolve()
     if not p.exists():
         raise FileNotFoundError(f"VTK file not found: {p}")
-    text = p.read_text(encoding="utf-8", errors="replace")
-    lines = text.splitlines()
-    if len(lines) < 8:
+    raw = p.read_bytes()
+    n_bytes = len(raw)
+    if n_bytes < 64:
         raise ValueError(f"Truncated VTK file: {p}")
-    header_comment = lines[1]
-    order = "F" if "order=F" in header_comment else "C"
+
+    # Parse compact header lines before POINT_DATA / first field block
+    def _next_line(pos: int) -> tuple[bytes, int]:
+        nl = raw.find(b"\n", pos)
+        if nl < 0:
+            return raw[pos:].rstrip(b"\r"), n_bytes
+        return raw[pos:nl].rstrip(b"\r"), nl + 1
+
+    _, pos = _next_line(0)            # line 0: version
+    hdr_b, pos = _next_line(pos)      # line 1: comment
+    order = "F" if b"order=F" in hdr_b else "C"
 
     nx = ny = nz = 0
     origin = (0.0, 0.0, 0.0)
@@ -119,54 +129,62 @@ def read_vtk_structured_points(
     fields: dict[str, np.ndarray] = {}
     velocity: np.ndarray | None = None
     warnings: list[str] = []
+    wanted = set(only_fields) if only_fields is not None else None
 
-    i = 0
-    n_lines = len(lines)
-    while i < n_lines:
-        s = lines[i].strip()
-        if s.startswith("DIMENSIONS"):
+    def _find_next_section(start: int) -> int:
+        best = n_bytes
+        for marker in (b"\nSCALARS ", b"\nVECTORS ", b"\nCELL_DATA ", b"\nFIELD "):
+            idx = raw.find(marker, start)
+            if 0 <= idx < best:
+                best = idx
+        return best
+
+    while pos < n_bytes:
+        line_b, next_pos = _next_line(pos)
+        s = line_b.strip()
+        if not s:
+            pos = next_pos
+            continue
+        if s.startswith(b"DIMENSIONS"):
             toks = s.split()
             nx, ny, nz = int(toks[1]), int(toks[2]), int(toks[3])
-        elif s.startswith("ORIGIN"):
+            pos = next_pos
+        elif s.startswith(b"ORIGIN"):
             toks = s.split()
             origin = (float(toks[1]), float(toks[2]), float(toks[3]))
-        elif s.startswith("SPACING"):
+            pos = next_pos
+        elif s.startswith(b"SPACING"):
             toks = s.split()
             spacing = (float(toks[1]), float(toks[2]), float(toks[3]))
-        elif s.startswith("SCALARS"):
-            name = s.split()[1]
+            pos = next_pos
+        elif s.startswith(b"SCALARS"):
+            name = s.split()[1].decode("ascii", errors="replace")
+            # Skip LOOKUP_TABLE line
+            _, data_start = _next_line(next_pos)
+            sec_end = _find_next_section(data_start)
+            pos = sec_end + 1 if sec_end < n_bytes else n_bytes
+            if wanted is not None and name not in wanted:
+                continue
             need = nx * ny * nz
-            i += 2  # skip LOOKUP_TABLE default
-            chunk = "\n".join(lines[i : i + need])
-            vals = np.fromstring(chunk, sep=" ", count=need, dtype=np.float64)
+            vals = np.fromstring(raw[data_start:sec_end], sep=" ", count=need, dtype=np.float64)
             if vals.size < need:
-                buf: list[float] = []
-                while i < n_lines and len(buf) < need:
-                    ln = lines[i].strip()
-                    if ln:
-                        buf.extend(float(t) for t in ln.split())
-                    i += 1
-                if len(buf) < need:
-                    raise ValueError(f"Field '{name}' truncated in {p}: got {len(buf)}/{need}")
-                vals = np.asarray(buf[:need], dtype=np.float64)
-            else:
-                i += need
+                raise ValueError(f"Field '{name}' truncated in {p}: got {vals.size}/{need}")
             arr = vals.reshape((nx, ny, nz), order=order)
             fields[name] = np.ascontiguousarray(arr)
-            continue
-        elif s.startswith("VECTORS"):
+        elif s.startswith(b"VECTORS"):
+            data_start = next_pos
+            sec_end = _find_next_section(data_start)
+            pos = sec_end + 1 if sec_end < n_bytes else n_bytes
+            if skip_vectors or wanted is not None:
+                continue
             need = nx * ny * nz
-            i += 1
-            if not skip_vectors:
-                chunk = "\n".join(lines[i : i + need])
-                arr = np.fromstring(chunk, sep=" ", count=need * 3, dtype=np.float64)
-                if arr.size < need * 3:
-                    warnings.append(f"vector field truncated ({arr.size}/{need * 3})")
-                else:
-                    velocity = np.ascontiguousarray(arr.reshape((nx, ny, nz, 3), order=order))
-            i += need
-            continue
-        i += 1
+            arr = np.fromstring(raw[data_start:sec_end], sep=" ", count=need * 3, dtype=np.float64)
+            if arr.size < need * 3:
+                warnings.append(f"vector field truncated ({arr.size}/{need * 3})")
+            else:
+                velocity = np.ascontiguousarray(arr.reshape((nx, ny, nz, 3), order=order))
+        else:
+            pos = next_pos
 
     if nx <= 0 or ny <= 0 or nz <= 0:
         raise ValueError(f"Invalid DIMENSIONS in {p}: {(nx, ny, nz)}")

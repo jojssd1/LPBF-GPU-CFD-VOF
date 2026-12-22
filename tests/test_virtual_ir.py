@@ -203,6 +203,22 @@ def test_vectorized_plic_normal_and_alpha_parity():
     np.testing.assert_allclose(n_fast[mask], n_ref[mask], atol=1e-12, rtol=1e-12)
 
 
+def test_gpu_context_matches_cpu_geom_and_cuda_trace():
+    from lpbf_ops.virtual_ir.gpu_context import VirtualIRGPUContext
+    geom = make_conical_cavity(nx=32, ny=32, nz=28)
+    spec = _spec()
+    eps_cfg = EmissivityConfig(mode="phase", eps_solid=0.35, eps_liquid=0.25, angular_law="schlick")
+    ray_cfg = RayTraceConfig(max_bounces=8, phi_hit_min=0.5, env_temperature_K=300.0)
+    ref = trace_cuda(geom, spec, eps_cfg, ray_cfg, device="cuda:0")
+    ctx = VirtualIRGPUContext(device="cuda:0")
+    T_raw = np.where(np.isfinite(geom.T_metal), geom.T_metal, 300.0)
+    ctx.upload_frame(geom.phi, geom.fl, T_raw, geom.dx, geom.dy, geom.dz, spec)
+    got = ctx.trace(spec, eps_cfg, ray_cfg)
+    rel_l2 = float(np.linalg.norm(got.total_L - ref.total_L) / max(np.linalg.norm(ref.total_L), 1e-30))
+    assert rel_l2 < 1e-9
+    np.testing.assert_array_equal(got.hit_mask, ref.hit_mask)
+
+
 def test_camera_psf_floor_saturation_and_inversion():
     spec = _spec()
     eps_cfg = EmissivityConfig(mode="fixed", eps_fixed=0.35)
