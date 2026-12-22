@@ -115,7 +115,7 @@ def inspect_pvd(
     z_ref_fixed: float | None = None
 
     for fr in frames:
-        snap = read_vtk_structured_points(fr.path)
+        snap = read_vtk_structured_points(fr.path, skip_vectors=True)
         if prev_t is None:
             dt_us = 0.0
         else:
@@ -287,7 +287,7 @@ def render_pvd(
                 continue
 
         tf0 = time.perf_counter()
-        snap = read_vtk_structured_points(fr.path)
+        snap = read_vtk_structured_points(fr.path, skip_vectors=True)
         if z_ref_fixed is None:
             from .interface import estimate_reference_surface_m
             z_ref_fixed = estimate_reference_surface_m(snap.fields["phi"], snap.dx, snap.dy, snap.dz)
@@ -327,7 +327,7 @@ def render_pvd(
         )
 
         # Save compact per-frame NPZ
-        np.savez_compressed(
+        np.savez(
             npz_path,
             t_s=np.float64(fr.timestep_s),
             dx_m=np.float64(tr_r4.spacing_xy_m[0]),

@@ -1,0 +1,68 @@
+{
+  "schema": "lpbf.virtual_ir.v1",
+  "name": "tc4_nist_style_demo_phi05",
+  "description": "TC4 Golden offline imaging using NIST-style DEMO camera parameters with explicit phi_hit_min=0.50 to pass through low-phi floating top-boundary numerical wisps (NOT an actual NIST calibration).",
+  "spectral": {
+    "mode": "monochromatic",
+    "wavelength_nm": 850.0,
+    "output_unit": "W/(m^2*sr*m)"
+  },
+  "emissivity": {
+    "mode": "phase",
+    "eps_fixed": 0.35,
+    "eps_solid": 0.35,
+    "eps_liquid": 0.25,
+    "angular_law": "isotropic",
+    "is_demo_parameter": true,
+    "note": "Demo uncalibrated TC4 emissivity at 850 nm; sensitivity sweep required."
+  },
+  "raytrace": {
+    "geometry": "plic",
+    "iso_phi": 0.5,
+    "phi_hit_min": 0.5,
+    "reflection_model": "specular",
+    "max_bounces": 16,
+    "min_weight": 0.0001,
+    "diffuse_samples": 16,
+    "seed": 20261222,
+    "env_temperature_K": 300.0,
+    "self_hit_eps_cells": 0.001,
+    "view_azim_deg": 0.0,
+    "view_tilt_deg": 0.0,
+    "rays_per_voxel_xy": 1,
+    "temp_reconstruction": "metal_side",
+    "flatten_surface": false
+  },
+  "camera": {
+    "profile_name": "nist_style_demo",
+    "synthetic_calibration": true,
+    "pixel_pitch_um": 21.32,
+    "psf_sigma_um": 12.0,
+    "enable_psf": true,
+    "frame_rate_hz": 30000.0,
+    "exposure_us": 20.0,
+    "enable_exposure": true,
+    "gain_mode": "anchor_ref_temp",
+    "anchor_temp_K": 2700.0,
+    "anchor_dl": 2200.0,
+    "black_level_dl": 0.0,
+    "bit_depth": 12,
+    "floor_zero_dl": 100.0,
+    "saturation_dl": 4095.0,
+    "enable_saturation": true,
+    "noise_sigma_dl": 0.0,
+    "enable_shot_noise": false,
+    "seed": 20261222
+  },
+  "inversion": {
+    "material_name": "Ti-6Al-4V (TC4)",
+    "is_placeholder": false,
+    "T_solidus_K": 1878.15,
+    "T_liquidus_K": 1928.15,
+    "T_threshold_K": 1928.15,
+    "scan_speed_m_s": 1.23,
+    "scan_path_json": "C:/Users/user/WorkBuddy/2026-11-28-03-00-24/vof3d_solver_gpu_resident_20261201/data/flow3d_s3_benchmark/scan_path_flow3d_s3.json",
+    "substrate_top_um": 180.0,
+    "reference_undisturbed_margin_um": 40.0
+  }
+}

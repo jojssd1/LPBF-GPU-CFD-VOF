@@ -96,7 +96,12 @@ def file_signature(p: Path) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def read_vtk_structured_points(vtk_path: str | Path, *, require_fields: tuple[str, ...] = ("phi", "temperature_K")) -> VTKSnapshot:
+def read_vtk_structured_points(
+    vtk_path: str | Path,
+    *,
+    require_fields: tuple[str, ...] = ("phi", "temperature_K"),
+    skip_vectors: bool = False,
+) -> VTKSnapshot:
     """Fast, exact reader for legacy ASCII STRUCTURED_POINTS VTK snapshots."""
     p = Path(vtk_path).resolve()
     if not p.exists():
@@ -152,12 +157,13 @@ def read_vtk_structured_points(vtk_path: str | Path, *, require_fields: tuple[st
         elif s.startswith("VECTORS"):
             need = nx * ny * nz
             i += 1
-            chunk = "\n".join(lines[i : i + need])
-            arr = np.fromstring(chunk, sep=" ", count=need * 3, dtype=np.float64)
-            if arr.size < need * 3:
-                warnings.append(f"vector field truncated ({arr.size}/{need * 3})")
-            else:
-                velocity = np.ascontiguousarray(arr.reshape((nx, ny, nz, 3), order=order))
+            if not skip_vectors:
+                chunk = "\n".join(lines[i : i + need])
+                arr = np.fromstring(chunk, sep=" ", count=need * 3, dtype=np.float64)
+                if arr.size < need * 3:
+                    warnings.append(f"vector field truncated ({arr.size}/{need * 3})")
+                else:
+                    velocity = np.ascontiguousarray(arr.reshape((nx, ny, nz, 3), order=order))
             i += need
             continue
         i += 1

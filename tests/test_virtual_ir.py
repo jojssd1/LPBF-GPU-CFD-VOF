@@ -175,6 +175,34 @@ def test_phi_hit_min_passes_through_low_phi_wisp():
         assert abs(tr_flt.hit_T_K[5, 5] - 2000.0) < 1e-6
 
 
+def test_vectorized_plic_normal_and_alpha_parity():
+    from lpbf_ops.plic import plic_alpha, plic_normal
+    from lpbf_ops.virtual_ir.interface import _plic_alpha_vec, _plic_normal_mixed
+
+    rng = np.random.default_rng(1234)
+    # 1. Exact parity on 300 random 3D normals + 1D/2D/diagonal degenerate normals
+    n_rand = rng.normal(size=(300, 3))
+    n_deg = np.array([
+        [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0],
+        [0.6, 0.8, 0.0], [0.0, -0.5, 0.8660254], [-0.70710678, 0.0, 0.70710678],
+        [1.0, 1.0, 1.0], [-1.0, 1.0, -1.0], [0.5, 0.5, 0.0], [0.2, 0.3, 0.9],
+    ], dtype=np.float64)
+    normals = np.vstack([n_rand, n_deg])
+    phis = np.concatenate([rng.uniform(1e-5, 1.0 - 1e-5, size=300), np.array([0.01, 0.1, 0.25, 0.37, 0.5, 0.63, 0.75, 0.9, 0.99, 0.42])])
+    a_vec = _plic_alpha_vec(normals, phis)
+    a_ref = np.array([plic_alpha(normals[i], float(phis[i])) for i in range(len(phis))], dtype=np.float64)
+    np.testing.assert_allclose(a_vec, a_ref, atol=1e-11, rtol=1e-11)
+
+    # 2. Exact parity of _plic_normal_mixed vs plic_normal on a tilted 3D plane
+    x, y, z = np.meshgrid(np.arange(10), np.arange(10), np.arange(10), indexing="ij")
+    s = 0.55 * (x - 5.0) + 0.31 * (y - 5.0) + 0.77 * (z - 5.0)
+    phi = np.clip(0.5 - s / 2.2, 0.0, 1.0)
+    mask = (phi > 1e-9) & (phi < 1.0 - 1e-9)
+    n_fast = _plic_normal_mixed(phi, mask, 6e-6, 6e-6, 6e-6)
+    n_ref = plic_normal(phi, dx=6e-6, dy=6e-6, dz=6e-6)
+    np.testing.assert_allclose(n_fast[mask], n_ref[mask], atol=1e-12, rtol=1e-12)
+
+
 def test_camera_psf_floor_saturation_and_inversion():
     spec = _spec()
     eps_cfg = EmissivityConfig(mode="fixed", eps_fixed=0.35)
