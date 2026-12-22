@@ -1,0 +1,51 @@
+{
+  "schema": "lpbf.virtual_ir.v1",
+  "name": "tc4_ideal_camera",
+  "description": "Ideal linear camera (no PSF, no saturation clip, no floor zeroing) for isolating physical radiative effects.",
+  "spectral": {
+    "mode": "monochromatic",
+    "wavelength_nm": 850.0,
+    "output_unit": "W/(m^2*sr*m)"
+  },
+  "emissivity": {
+    "mode": "phase",
+    "eps_fixed": 0.35,
+    "eps_solid": 0.35,
+    "eps_liquid": 0.25,
+    "angular_law": "isotropic",
+    "is_demo_parameter": true
+  },
+  "raytrace": {
+    "geometry": "plic",
+    "reflection_model": "specular",
+    "max_bounces": 16,
+    "min_weight": 0.0001,
+    "env_temperature_K": 300.0,
+    "view_tilt_deg": 0.0,
+    "rays_per_voxel_xy": 1,
+    "temp_reconstruction": "metal_side"
+  },
+  "camera": {
+    "profile_name": "ideal_linear",
+    "synthetic_calibration": true,
+    "pixel_pitch_um": 6.0,
+    "psf_sigma_um": 0.0,
+    "enable_psf": false,
+    "exposure_us": 20.0,
+    "enable_exposure": false,
+    "gain_mode": "fixed",
+    "gain_dl_per_radiance_s": 1.0,
+    "floor_zero_dl": 0.0,
+    "saturation_dl": 1e30,
+    "enable_saturation": false
+  },
+  "inversion": {
+    "material_name": "Ti-6Al-4V (TC4)",
+    "is_placeholder": false,
+    "T_solidus_K": 1878.15,
+    "T_liquidus_K": 1928.15,
+    "T_threshold_K": 1928.15,
+    "scan_speed_m_s": 1.23,
+    "substrate_top_um": 180.0
+  }
+}

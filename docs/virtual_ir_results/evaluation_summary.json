@@ -1,0 +1,315 @@
+{
+  "run_dir": "C:\\Users\\user\\WorkBuddy\\2026-11-28-03-00-24\\virtual_ir_outputs\\tc4_golden_60f\\run_nist_demo",
+  "n_frames_evaluated": 60,
+  "T_sat_lower_bound_fixed_eps_K": 2828.22,
+  "all_frames_dL_refl_um": {
+    "min": 0.0,
+    "max": 145.031,
+    "n_neg": 0,
+    "n_pos": 46
+  },
+  "max_rem_weight_all_frames": 0.00751694681821391,
+  "lifecycle_key_frames": [
+    {
+      "frame_idx": 1,
+      "t_us": 34.7,
+      "n_dep_hot_px": 23,
+      "dep_refl_med": 0.73,
+      "dep_refl_p95": 0.9596,
+      "L_r3_um": 164.158,
+      "L_r4_um": 191.88,
+      "dL_refl_um": 27.722,
+      "dW_refl_um": 127.92,
+      "n_sat_r3": 14,
+      "n_sat_r4": 32
+    },
+    {
+      "frame_idx": 5,
+      "t_us": 157.4,
+      "n_dep_hot_px": 212,
+      "dep_refl_med": 0.426,
+      "dep_refl_p95": 0.8623,
+      "L_r3_um": 298.48,
+      "L_r4_um": 339.348,
+      "dL_refl_um": 40.868,
+      "dW_refl_um": 25.28,
+      "n_sat_r3": 13,
+      "n_sat_r4": 34
+    },
+    {
+      "frame_idx": 18,
+      "t_us": 723.5,
+      "n_dep_hot_px": 666,
+      "dep_refl_med": 0.0,
+      "dep_refl_p95": 0.8955,
+      "L_r3_um": 178.145,
+      "L_r4_um": 191.88,
+      "dL_refl_um": 13.735,
+      "dW_refl_um": 41.763,
+      "n_sat_r3": 10,
+      "n_sat_r4": 39
+    },
+    {
+      "frame_idx": 38,
+      "t_us": 1611.8,
+      "n_dep_hot_px": 1245,
+      "dep_refl_med": 0.0,
+      "dep_refl_p95": 0.725,
+      "L_r3_um": 415.334,
+      "L_r4_um": 472.816,
+      "dL_refl_um": 57.482,
+      "dW_refl_um": 59.107,
+      "n_sat_r3": 11,
+      "n_sat_r4": 37
+    },
+    {
+      "frame_idx": 46,
+      "t_us": 1963.5,
+      "n_dep_hot_px": 2085,
+      "dep_refl_med": 0.0,
+      "dep_refl_p95": 0.7901,
+      "L_r3_um": 578.6,
+      "L_r4_um": 616.501,
+      "dL_refl_um": 37.901,
+      "dW_refl_um": 188.198,
+      "n_sat_r3": 11,
+      "n_sat_r4": 41
+    },
+    {
+      "frame_idx": 47,
+      "t_us": 2034.8,
+      "n_dep_hot_px": 1945,
+      "dep_refl_med": 0.0,
+      "dep_refl_p95": 0.331,
+      "L_r3_um": 388.826,
+      "L_r4_um": 419.44,
+      "dL_refl_um": 30.614,
+      "dW_refl_um": 39.791,
+      "n_sat_r3": 0,
+      "n_sat_r4": 0
+    }
+  ],
+  "emissivity_sensitivity": [
+    {
+      "eps_solid": 0.25,
+      "eps_liquid": 0.15,
+      "dep_refl_p95": 0.7869,
+      "L_r3_um": 387.349,
+      "L_r4_um": 405.353,
+      "dL_refl_um": 18.0,
+      "n_sat_r4": 31
+    },
+    {
+      "eps_solid": 0.35,
+      "eps_liquid": 0.25,
+      "dep_refl_p95": 0.725,
+      "L_r3_um": 415.334,
+      "L_r4_um": 472.816,
+      "dL_refl_um": 57.48,
+      "n_sat_r4": 37
+    },
+    {
+      "eps_solid": 0.45,
+      "eps_liquid": 0.35,
+      "dep_refl_p95": 0.6447,
+      "L_r3_um": 430.352,
+      "L_r4_um": 476.318,
+      "dL_refl_um": 45.97,
+      "n_sat_r4": 43
+    }
+  ],
+  "q1_reflection_regions": {
+    "key_frame_idx": 38,
+    "key_frame_t_us": 1611.82,
+    "pre_psf_depression_interior": {
+      "n": 1631,
+      "median": 0.0,
+      "p95": 0.68425,
+      "max": 0.96295
+    },
+    "pre_psf_liquid_tail": {
+      "n": 2011,
+      "median": 0.0,
+      "p95": 0.74806,
+      "max": 0.98815
+    },
+    "pre_psf_solidification_band": {
+      "n": 847,
+      "median": 0.0,
+      "p95": 0.72221,
+      "max": 0.98144
+    },
+    "post_psf_all_nonzero": {
+      "n": 1150,
+      "median": 0.54068,
+      "p95": 1.0,
+      "max": 1.0
+    }
+  },
+  "q2_ablations": [
+    {
+      "variant": "full_R4_R5",
+      "L_um": 472.816,
+      "W_um": 298.373,
+      "dL_vs_base_um": 0.0,
+      "dW_vs_base_um": 0.0,
+      "dDL_median": 0.0,
+      "dT_median_K": 0.0,
+      "n_sat": 37,
+      "n_valid": 1113,
+      "dTAM": "NA (sparse Golden frames > 20 us exposure)"
+    },
+    {
+      "variant": "no_reflection_R3_R5",
+      "L_um": 415.334,
+      "W_um": 239.266,
+      "dL_vs_base_um": -57.482,
+      "dW_vs_base_um": -59.107,
+      "dDL_median": 0.0,
+      "dT_median_K": -26.35,
+      "n_sat": 11,
+      "n_valid": 1139,
+      "dTAM": "NA (sparse Golden frames > 20 us exposure)"
+    },
+    {
+      "variant": "no_PSF",
+      "L_um": 458.42,
+      "W_um": 362.44,
+      "dL_vs_base_um": -14.396,
+      "dW_vs_base_um": 64.067,
+      "dDL_median": 0.0,
+      "dT_median_K": -2.06,
+      "n_sat": 36,
+      "n_valid": 1114,
+      "dTAM": "NA (sparse Golden frames > 20 us exposure)"
+    },
+    {
+      "variant": "no_exposure_scale",
+      "L_um": 0.0,
+      "W_um": 0.0,
+      "dL_vs_base_um": -472.816,
+      "dW_vs_base_um": -298.373,
+      "dDL_median": 4095.0,
+      "dT_median_K": null,
+      "n_sat": 1031,
+      "n_valid": 119,
+      "dTAM": "NA (sparse Golden frames > 20 us exposure)"
+    },
+    {
+      "variant": "no_saturation",
+      "L_um": 472.816,
+      "W_um": 298.373,
+      "dL_vs_base_um": 0.0,
+      "dW_vs_base_um": 0.0,
+      "dDL_median": 0.0,
+      "dT_median_K": 0.0,
+      "n_sat": 0,
+      "n_valid": 1150,
+      "dTAM": "NA (sparse Golden frames > 20 us exposure)"
+    },
+    {
+      "variant": "flattened_plane",
+      "L_um": 416.175,
+      "W_um": 251.416,
+      "dL_vs_base_um": -56.641,
+      "dW_vs_base_um": -46.957,
+      "dDL_median": 0.0,
+      "dT_median_K": -14.56,
+      "n_sat": 15,
+      "n_valid": 1135,
+      "dTAM": "NA (sparse Golden frames > 20 us exposure)"
+    }
+  ],
+  "bounce_convergence": [
+    {
+      "max_bounces": 0,
+      "total_L_sum": 244137136105795.38,
+      "refl_L_sum": 0.0,
+      "mean_rem_weight_hit": 0.6731943022785513,
+      "max_rem_weight": 0.75,
+      "L_app_um": 415.334,
+      "W_app_um": 239.266,
+      "rel_L2_vs_max": 0.682465
+    },
+    {
+      "max_bounces": 1,
+      "total_L_sum": 325404401458148.6,
+      "refl_L_sum": 81267265352353.2,
+      "mean_rem_weight_hit": 0.1524124037489724,
+      "max_rem_weight": 0.5625,
+      "L_app_um": 420.101,
+      "W_app_um": 290.564,
+      "rel_L2_vs_max": 0.458035
+    },
+    {
+      "max_bounces": 2,
+      "total_L_sum": 360513450564625.9,
+      "refl_L_sum": 116376314458830.45,
+      "mean_rem_weight_hit": 0.06982819255538286,
+      "max_rem_weight": 0.421875,
+      "L_app_um": 424.761,
+      "W_app_um": 295.157,
+      "rel_L2_vs_max": 0.306179
+    },
+    {
+      "max_bounces": 4,
+      "total_L_sum": 389388304617340.9,
+      "refl_L_sum": 145251168511545.47,
+      "mean_rem_weight_hit": 0.02186515086333095,
+      "max_rem_weight": 0.2373046875,
+      "L_app_um": 466.601,
+      "W_app_um": 297.257,
+      "rel_L2_vs_max": 0.151882
+    },
+    {
+      "max_bounces": 8,
+      "total_L_sum": 406516576788719.94,
+      "refl_L_sum": 162379440682924.56,
+      "mean_rem_weight_hit": 0.0035562216288154078,
+      "max_rem_weight": 0.07508468627929688,
+      "L_app_um": 471.22,
+      "W_app_um": 298.263,
+      "rel_L2_vs_max": 0.04506
+    },
+    {
+      "max_bounces": 16,
+      "total_L_sum": 412245507372141.8,
+      "refl_L_sum": 168108371266346.44,
+      "mean_rem_weight_hit": 0.00014826360386112423,
+      "max_rem_weight": 0.00751694681821391,
+      "L_app_um": 472.816,
+      "W_app_um": 298.373,
+      "rel_L2_vs_max": 0.003812
+    },
+    {
+      "max_bounces": 32,
+      "total_L_sum": 412730054428758.5,
+      "refl_L_sum": 168592918322963.1,
+      "mean_rem_weight_hit": 6.725688495155795e-06,
+      "max_rem_weight": 9.998945189377156e-05,
+      "L_app_um": 472.984,
+      "W_app_um": 298.373,
+      "rel_L2_vs_max": 0.0
+    }
+  ],
+  "diffuse_reference": {
+    "samples_per_pixel": 32,
+    "mc_noise_rel_L2": 0.18436,
+    "diffuse_vs_specular_rel_L2": 0.548
+  },
+  "r6_inversion_bias": {
+    "fixed_eps_median_bias_K": 0.0,
+    "fixed_eps_p95_abs_err_K": 338.17,
+    "phase_eps_median_bias_K": 0.0,
+    "phase_eps_p95_abs_err_K": 387.27,
+    "T_threshold_K": 1928.15,
+    "note": "Single-band radiance cannot uniquely separate temperature and emissivity simultaneously."
+  },
+  "nist_in718_statement": "TC4 Golden data alone CANNOT explain NIST AMB2022-03 IN718 7-condition TAM differences; it only tests the radiative/optical mechanism hypotheses.",
+  "outputs": {
+    "overview_png": "C:\\Users\\user\\WorkBuddy\\2026-11-28-03-00-24\\virtual_ir_outputs\\tc4_golden_60f\\report\\fig_virtual_ir_overview.png",
+    "overview_pdf": "C:\\Users\\user\\WorkBuddy\\2026-11-28-03-00-24\\virtual_ir_outputs\\tc4_golden_60f\\report\\fig_virtual_ir_overview.pdf",
+    "animation_gif": "C:\\Users\\user\\WorkBuddy\\2026-11-28-03-00-24\\virtual_ir_outputs\\tc4_golden_60f\\report\\virtual_ir_comparison.gif",
+    "bounce_convergence_csv": "C:\\Users\\user\\WorkBuddy\\2026-11-28-03-00-24\\virtual_ir_outputs\\tc4_golden_60f\\report\\bounce_convergence.csv"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "pvd_path": "C:\\Users\\user\\WorkBuddy\\2026-11-28-03-00-24\\vof3d_solver_gpu_resident_20261201\\runs\\flow3d_tc4_s3_golden_local_6um\\vtk\\case.pvd",
+  "n_frames": 60,
+  "order_detected": [
+    "C"
+  ],
+  "t_start_s": 0.0,
+  "t_end_s": 0.0038,
+  "dt_min_us": 26.586,
+  "dt_median_us": 44.558,
+  "dt_max_us": 150.0,
+  "laser_off_us": 1991.219512,
+  "max_depression_depth_um": 75.0,
+  "max_melt_depth_um": 87.0,
+  "max_opening_width_um": 336.0,
+  "z_ref_um": 180.0,
+  "T_liq_threshold_K": 1928.15,
+  "key_frames": {
+    "flat_start": 0,
+    "max_depression": 38,
+    "peak_visible_T": 8,
+    "before_laser_off": 46,
+    "after_laser_off": 47,
+    "final": 59
+  },
+  "warnings_count": 0,
+  "warnings_sample": [],
+  "sampling_note": "Median/max CFD frame gap exceeds 20 us NIST-style exposure window; sparse Golden frames cannot be treated as true 30 kHz time series."
+}

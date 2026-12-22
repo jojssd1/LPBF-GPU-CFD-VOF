@@ -1,0 +1,51 @@
+{
+  "schema": "lpbf.virtual_ir.v1",
+  "name": "in718_amb2022_03_placeholder",
+  "description": "PLACEHOLDER ONLY — No local IN718 / NIST AMB2022-03 CFD or experimental data is present. Do NOT run TC4 fields with this card.",
+  "spectral": {
+    "mode": "monochromatic",
+    "wavelength_nm": 850.0,
+    "output_unit": "W/(m^2*sr*m)"
+  },
+  "emissivity": {
+    "mode": "phase",
+    "eps_fixed": 0.35,
+    "eps_solid": 0.35,
+    "eps_liquid": 0.25,
+    "angular_law": "isotropic",
+    "is_demo_parameter": true,
+    "note": "Placeholder only; replace with calibrated IN718 data when available."
+  },
+  "raytrace": {
+    "geometry": "plic",
+    "reflection_model": "specular",
+    "max_bounces": 16,
+    "min_weight": 0.0001,
+    "env_temperature_K": 300.0
+  },
+  "camera": {
+    "profile_name": "nist_amb2022_03_placeholder",
+    "synthetic_calibration": true,
+    "pixel_pitch_um": 21.32,
+    "psf_sigma_um": 12.0,
+    "enable_psf": true,
+    "frame_rate_hz": 30000.0,
+    "exposure_us": 20.0,
+    "enable_exposure": true,
+    "gain_mode": "anchor_ref_temp",
+    "anchor_temp_K": 2500.0,
+    "anchor_dl": 2000.0,
+    "floor_zero_dl": 100.0,
+    "saturation_dl": 4095.0,
+    "enable_saturation": true
+  },
+  "inversion": {
+    "material_name": "Inconel 718 (PLACEHOLDER)",
+    "is_placeholder": true,
+    "T_solidus_K": 1533.15,
+    "T_liquidus_K": 1571.15,
+    "T_threshold_K": 1571.15,
+    "scan_speed_m_s": null,
+    "substrate_top_um": 0.0
+  }
+}
