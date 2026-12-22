@@ -155,6 +155,26 @@ def test_cpu_vs_cuda_parity_and_diffuse_convergence():
     assert err32 < err8
 
 
+def test_phi_hit_min_passes_through_low_phi_wisp():
+    # Cold 1% VOF wisp hovering above a hot flat plate: phi_hit_min=1e-9 hits the wisp,
+    # phi_hit_min=0.05 passes cleanly through to the real 2000 K surface on CPU & CUDA.
+    from lpbf_ops.virtual_ir.raytrace import trace_scene
+    nx, ny, nz = 12, 12, 16
+    phi = np.zeros((nx, ny, nz), dtype=np.float64)
+    phi[:, :, :6] = 1.0
+    phi[5, 5, 12] = 0.01  # 1% gas-borne wisp
+    T = np.full((nx, ny, nz), 2000.0, dtype=np.float64)
+    T[5, 5, 12] = 450.0   # cold wisp
+    geom = build_interface_geometry(phi, None, T, 6e-6, 6e-6, 6e-6)
+    spec = _spec()
+    eps_cfg = EmissivityConfig(mode="fixed", eps_fixed=0.35)
+    for dev in ("cpu", "cuda:0"):
+        tr_raw = trace_scene(geom, spec, eps_cfg, RayTraceConfig(max_bounces=0, phi_hit_min=1e-9), device=dev)
+        tr_flt = trace_scene(geom, spec, eps_cfg, RayTraceConfig(max_bounces=0, phi_hit_min=0.05), device=dev)
+        assert tr_raw.hit_T_K[5, 5] < 600.0
+        assert abs(tr_flt.hit_T_K[5, 5] - 2000.0) < 1e-6
+
+
 def test_camera_psf_floor_saturation_and_inversion():
     spec = _spec()
     eps_cfg = EmissivityConfig(mode="fixed", eps_fixed=0.35)

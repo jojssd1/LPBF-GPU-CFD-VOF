@@ -69,6 +69,7 @@ class RayTraceConfig:
     """Backward thermal-radiation path tracing configuration."""
     geometry: str = "plic"                 # "plic" | "iso_phi"
     iso_phi: float = 0.5
+    phi_hit_min: float = 1.0e-9            # minimum VOF fill fraction treated as opaque PLIC surface (explicit, never silent)
     reflection_model: str = "specular"     # "specular" | "diffuse"
     max_bounces: int = 16
     min_weight: float = 1.0e-4
@@ -101,6 +102,8 @@ class RayTraceConfig:
             raise ValueError(f"Unsupported temp_reconstruction: {self.temp_reconstruction}")
         if self.rays_per_voxel_xy < 1:
             raise ValueError("rays_per_voxel_xy must be >= 1")
+        if not (0.0 < self.phi_hit_min < 1.0):
+            raise ValueError(f"raytrace.phi_hit_min must be in (0, 1), got {self.phi_hit_min}")
 
 
 @dataclass(frozen=True)

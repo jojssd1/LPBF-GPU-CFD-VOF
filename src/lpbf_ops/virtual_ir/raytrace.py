@@ -110,6 +110,7 @@ def _walk_plic_cpu(
     dz: float,
     geometry: str,
     iso_phi: float,
+    phi_hit_min: float,
     skip_cell: tuple[int, int, int],
 ) -> tuple[bool, int, int, int, np.ndarray, np.ndarray]:
     """Exact 3D Amanatides-Woo DDA walk with PLIC cut-plane intersection (CPU reference)."""
@@ -164,7 +165,7 @@ def _walk_plic_cpu(
             else:
                 if ph >= 1.0 - 1e-9:
                     return True, i, j, k, np.array([px, py, pz]), entry
-                if ph > 1e-9:
+                if ph > phi_hit_min:
                     nx_c, ny_c, nz_c = n_out[i, j, k]
                     gx, gy, gz = nx_c / dx, ny_c / dy, nz_c / dz
                     # Signed distance f = n . u - alpha in unit cell coords; metal is f <= 0
@@ -293,7 +294,8 @@ def trace_cpu(
             for b in range(int(ray_cfg.max_bounces) + 1):
                 hit, hi, hj, hk, hpos, n_hit = _walk_plic_cpu(
                     pos, d, geom.phi, geom.normal_out, geom.alpha,
-                    geom.dx, geom.dy, geom.dz, ray_cfg.geometry, ray_cfg.iso_phi, skip,
+                    geom.dx, geom.dy, geom.dz, ray_cfg.geometry, ray_cfg.iso_phi,
+                    float(ray_cfg.phi_hit_min), skip,
                 )
                 if not hit:
                     contrib_e = w * l_env
@@ -452,6 +454,7 @@ if WARP_AVAILABLE:
         nx: int, ny: int, nz: int,
         geom_mode: int,          # 0=plic, 1=iso_phi
         iso_phi: wp.float64,
+        phi_hit_min: wp.float64,
         refl_mode: int,          # 0=specular, 1=diffuse
         max_bounces: int,
         min_weight: wp.float64,
@@ -613,7 +616,7 @@ if WARP_AVAILABLE:
                                     hpos = wp.vec3d(px, py, pz)
                                     n_hit = entry
                                     break
-                                if ph > wp.float64(1.0e-9):
+                                if ph > phi_hit_min:
                                     nv = n_arr[i, j, k]
                                     gx = nv[0] / dx
                                     gy = nv[1] / dy
@@ -832,6 +835,7 @@ def trace_cuda(
             int(geom.shape[0]), int(geom.shape[1]), int(geom.shape[2]),
             0 if ray_cfg.geometry == "plic" else 1,
             wp.float64(ray_cfg.iso_phi),
+            wp.float64(ray_cfg.phi_hit_min),
             is_diff,
             int(ray_cfg.max_bounces),
             wp.float64(ray_cfg.min_weight),
