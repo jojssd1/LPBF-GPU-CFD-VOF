@@ -567,7 +567,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                 length = hi
             elif ph < ft(1.0):
                 f, grad = wp_plane_at(pos, i, j, k, ny, nz, dx, dy, dz, ph, m, a)
-                if f > ray_eps*wp.min(dx, wp.min(dy, dz)):
+                if f > ray_eps:
                     break
                 slope = wp.dot(grad, d)
                 if slope > ft(0.0):
