@@ -5,7 +5,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --gres=gpu:1
-#SBATCH --time=02:00:00
+#SBATCH --time=01:00:00
 #SBATCH --output=runs/bayat2019_p170_4um_spvoid_mushy1e6_a800/slurm_%j.out
 #SBATCH --error=runs/bayat2019_p170_4um_spvoid_mushy1e6_a800/slurm_%j.err
 

@@ -72,18 +72,24 @@ def _void_flood_step_kernel(
     k = rem - j * nz
     s = ny * nz
     hit = int(0)
-    if i > 0 and src[idx - s] != 0:
-        hit = int(1)
-    if i < nx - 1 and src[idx + s] != 0:
-        hit = int(1)
-    if j > 0 and src[idx - nz] != 0:
-        hit = int(1)
-    if j < ny - 1 and src[idx + nz] != 0:
-        hit = int(1)
-    if k > 0 and src[idx - 1] != 0:
-        hit = int(1)
-    if k < nz - 1 and src[idx + 1] != 0:
-        hit = int(1)
+    if i > 0:
+        if src[idx - s] != 0:
+            hit = int(1)
+    if i < nx - 1:
+        if src[idx + s] != 0:
+            hit = int(1)
+    if j > 0:
+        if src[idx - nz] != 0:
+            hit = int(1)
+    if j < ny - 1:
+        if src[idx + nz] != 0:
+            hit = int(1)
+    if k > 0:
+        if src[idx - 1] != 0:
+            hit = int(1)
+    if k < nz - 1:
+        if src[idx + 1] != 0:
+            hit = int(1)
     dst[idx] = hit
 
 
@@ -133,24 +139,30 @@ def _bubble_cond_pressure_kernel(
     s = ny * nz
     T_sum = z
     n_wall = int(0)
-    if i > 0 and phi[idx - s] >= void_thr:
-        T_sum += T[idx - s]
-        n_wall += 1
-    if i < nx - 1 and phi[idx + s] >= void_thr:
-        T_sum += T[idx + s]
-        n_wall += 1
-    if j > 0 and phi[idx - nz] >= void_thr:
-        T_sum += T[idx - nz]
-        n_wall += 1
-    if j < ny - 1 and phi[idx + nz] >= void_thr:
-        T_sum += T[idx + nz]
-        n_wall += 1
-    if k > 0 and phi[idx - 1] >= void_thr:
-        T_sum += T[idx - 1]
-        n_wall += 1
-    if k < nz - 1 and phi[idx + 1] >= void_thr:
-        T_sum += T[idx + 1]
-        n_wall += 1
+    if i > 0:
+        if phi[idx - s] >= void_thr:
+            T_sum += T[idx - s]
+            n_wall += 1
+    if i < nx - 1:
+        if phi[idx + s] >= void_thr:
+            T_sum += T[idx + s]
+            n_wall += 1
+    if j > 0:
+        if phi[idx - nz] >= void_thr:
+            T_sum += T[idx - nz]
+            n_wall += 1
+    if j < ny - 1:
+        if phi[idx + nz] >= void_thr:
+            T_sum += T[idx + nz]
+            n_wall += 1
+    if k > 0:
+        if phi[idx - 1] >= void_thr:
+            T_sum += T[idx - 1]
+            n_wall += 1
+    if k < nz - 1:
+        if phi[idx + 1] >= void_thr:
+            T_sum += T[idx + 1]
+            n_wall += 1
     T_wall = T[idx]
     if n_wall > 0:
         T_wall = T_sum / wp.float64(n_wall)
