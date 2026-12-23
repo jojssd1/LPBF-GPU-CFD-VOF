@@ -97,6 +97,7 @@ def _bubble_cond_pressure_kernel(
     T_boil: wp.float64,
     T_liq: wp.float64,
     p_atm: wp.float64,
+    max_local_cells: int,
     nx: int,
     ny: int,
     nz: int,
@@ -112,6 +113,23 @@ def _bubble_cond_pressure_kernel(
     rem = idx - i * ny * nz
     j = rem / nz
     k = rem - j * nz
+    if max_local_cells > 0:
+        local_void = int(0)
+        for di in range(-2, 3):
+            ii = i + di
+            if ii >= 0 and ii < nx:
+                for dj in range(-2, 3):
+                    jj = j + dj
+                    if jj >= 0 and jj < ny:
+                        for dk in range(-2, 3):
+                            kk = k + dk
+                            if kk >= 0 and kk < nz:
+                                qn = (ii * ny + jj) * nz + kk
+                                if phi[qn] < void_thr and open_mask[qn] == 0:
+                                    local_void += 1
+        if local_void > max_local_cells:
+            p_cond_out[idx] = z
+            return
     s = ny * nz
     T_sum = z
     n_wall = int(0)
@@ -192,6 +210,7 @@ class VoidBubbleCondensation:
         nx, ny, nz, nc = self.nx, self.ny, self.nz, self.nc
         stride = max(1, int(os.environ.get("LPBF_VOID_BUBBLE_COND_STRIDE", "10").strip() or "10"))
         p_atm = float(os.environ.get("LPBF_VOID_BUBBLE_COND_PA", "101325.0").strip() or "101325.0")
+        max_local_cells = int(os.environ.get("LPBF_VOID_BUBBLE_COND_MAX_CELLS", "0").strip() or "0")
         thr = wp.float64(float(void_thr))
 
         if (self._step_counter % stride) == 0:
@@ -213,7 +232,7 @@ class VoidBubbleCondensation:
             inputs=[
                 phi, T, self.open_a, self.p_cond, thr,
                 wp.float64(float(T_boil)), wp.float64(float(T_liq)), wp.float64(p_atm),
-                nx, ny, nz,
+                int(max_local_cells), nx, ny, nz,
             ],
             device=_DEV,
         )
