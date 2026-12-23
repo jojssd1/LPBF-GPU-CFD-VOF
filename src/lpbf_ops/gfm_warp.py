@@ -2864,6 +2864,11 @@ def run_fused_visc_mg_device(
         wp.launch(void_capillary_jump, dim=nf, inputs=[
             mc["left"], mc["right"], mc["phi_c"], mc["kappa_c"], mc["jump_f"],
             wp.float64(float(sigma)), wp.float64(void_thr)], device=_DEV)
+    if single_void and not correction_only and mc.get("void_p_cond") is not None:
+        from .void_bubble_cond import add_bubble_cond_jump
+        wp.launch(add_bubble_cond_jump, dim=nf, inputs=[
+            mc["left"], mc["right"], mc["phi_c"], mc["void_p_cond"],
+            mc["jump_f"], wp.float64(void_thr)], device=_DEV)
     t_face_jump_s = time.perf_counter() - _tfj
 
     t1 = time.perf_counter()

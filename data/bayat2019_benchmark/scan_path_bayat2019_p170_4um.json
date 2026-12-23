@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "description": "Bayat 2019 P170 single-track half-y scan path (170 W, 500 mm/s, 100 um track, 0->200 us)",
+  "laser_off_us": 200.0,
+  "total_incident_energy_J": 0.034,
+  "segments": [
+    {
+      "name": "track_1",
+      "t0_us": 0.0,
+      "t1_us": 200.0,
+      "x0_um": 100.0,
+      "y0_um": 0.0,
+      "x1_um": 200.0,
+      "y1_um": 0.0,
+      "power_W": 170.0
+    }
+  ]
+}

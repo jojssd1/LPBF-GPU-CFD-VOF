@@ -103,9 +103,10 @@ def recoil_jump(left: wp.array(dtype=wp.int32), right: wp.array(dtype=wp.int32),
         b = z
     jump[f] = z
     if a != b:
-        wl = area[l]
-        wr = area[r]
-        if wl+wr <= z:
-            wl = a
-            wr = b
+        # Weight only active metal cells (p >= threshold) by their volume fraction
+        # so overheated subthreshold slivers (p < threshold) cannot inject MPa
+        # recoil spikes into adjacent bulk liquid, while preserving exact
+        # telescoping integral = 1.000000 for uniform surface pressure.
+        wl = a
+        wr = b
         jump[f] = (b-a)*(pressure[l]*wl+pressure[r]*wr)/(wl+wr)

@@ -481,29 +481,57 @@ if WARP_AVAILABLE:
         t0q: wp.float64, nq: int, H: wp.array(dtype=wp.float64), nh: int,
         ref: wp.float64, inv_dT: wp.float64, Cg: wp.float64,
         t_liq: wp.float64, dt: wp.float64,
+        eps_rad: wp.float64, h_conv: wp.float64, T_surr: wp.float64,
     ):
-        # Backward Euler for the stiff surface sink. Evaluate liquid state
-        # after laser/conduction, so a newly molten thin cell can also cool.
+        # Backward Euler for the stiff surface sink (evaporation + optional
+        # radiation eps*sigma_SB*(T^4 - T_surr^4) + convection h*(T - T_surr)).
+        # Evaluate liquid state after laser/conduction, so a newly molten thin cell can also cool.
         q = wp.tid()
-        loss[q] = wp.float64(0.0)
-        if area[q] <= wp.float64(0.0) or temp[q] <= t_liq:
+        zero = wp.float64(0.0)
+        loss[q] = zero
+        has_rc = (eps_rad > zero) or (h_conv > zero)
+        if area[q] <= zero:
+            return
+        if (not has_rc) and temp[q] <= t_liq:
+            return
+        if has_rc and temp[q] <= T_surr and temp[q] <= t_liq:
             return
         metal = p[q]
         gas = wp.float64(1.0)-metal
-        hm, hg = _phase_enthalpies(t_liq, ref, inv_dT, H, nh, Cg, 1)
-        available = wp.max(wp.float64(0.0), energy[q] - metal*hm - gas*hg)
+        t_floor = t_liq
+        if has_rc:
+            t_floor = wp.max(T_surr, ref)
+            if temp[q] < t_floor:
+                return
+        hm, hg = _phase_enthalpies(t_floor, ref, inv_dT, H, nh, Cg, 1)
+        available = wp.max(zero, energy[q] - metal*hm - gas*hg)
         factor = area[q]*dt
-        lo = t_liq
+        sig_sb = wp.float64(5.670374419e-8)
+        ts2 = T_surr*T_surr
+        ts4 = ts2*ts2
+        lo = t_floor
         hi = temp[q]
         for it in range(36):
             mid = (lo+hi)*wp.float64(0.5)
             h1, h2 = _phase_enthalpies(mid, ref, inv_dT, H, nh, Cg, 1)
-            sink = factor*_interp_uniform_grid(mid, t0q, wp.float64(1.0), flux, nq)
+            q_surf = zero
+            if mid > t_liq:
+                q_surf = _interp_uniform_grid(mid, t0q, wp.float64(1.0), flux, nq)
+            if has_rc and mid > T_surr:
+                m2 = mid*mid
+                q_surf += eps_rad*sig_sb*(m2*m2 - ts4) + h_conv*(mid - T_surr)
+            sink = factor*q_surf
             if metal*h1+gas*h2+sink > energy[q]:
                 hi = mid
             else:
                 lo = mid
-        de = wp.min(available, factor*_interp_uniform_grid(hi, t0q, wp.float64(1.0), flux, nq))
+        q_final = zero
+        if hi > t_liq:
+            q_final = _interp_uniform_grid(hi, t0q, wp.float64(1.0), flux, nq)
+        if has_rc and hi > T_surr:
+            h2_f = hi*hi
+            q_final += eps_rad*sig_sb*(h2_f*h2_f - ts4) + h_conv*(hi - T_surr)
+        de = wp.min(available, factor*q_final)
         loss[q] = de
         energy[q] -= de
 
@@ -1267,11 +1295,15 @@ def two_fluid_thermal_step_device(
                 from .vof_warp import void_plic_planes, void_surface_density
                 planes = void_plic_planes(phi_prev_w, nx, ny, nz, dx, dy, dz, void_mirror_y)
                 area = void_surface_density(phi_prev_w, planes, buf["Hm"], nx, ny, nz, dx, dy, dz)
+            eps_rad = float(os.environ.get("LPBF_RAD_EPS", "0.0").strip() or "0.0")
+            h_conv = float(os.environ.get("LPBF_CONV_H", "0.0").strip() or "0.0")
+            t_surr = float(os.environ.get("LPBF_T_SURR_K", "300.0").strip() or "300.0")
             wp.launch(_void_evap_implicit, dim=nc, inputs=[
                 phi_prev_w, area, buf["T"], buf["E_a"], buf["dE"], q_evap_w,
                 wp.float64(_EVAP_T_MIN), int(_EVAP_N_TAB), H_grid_w, int(material._H_grid.size),
                 wp.float64(T0), wp.float64(inv_dT), wp.float64(Cg_f),
-                wp.float64(material.T_liq), wp.float64(dt)], device=_DEV)
+                wp.float64(material.T_liq), wp.float64(dt),
+                wp.float64(eps_rad), wp.float64(h_conv), wp.float64(t_surr)], device=_DEV)
         elif use_evap_3d_csf:
             cp_gas_eff = float(os.environ.get("LPBF_CP_GAS", "520.0"))
             rho_g_eff = Cg_f / max(cp_gas_eff, 1.0)

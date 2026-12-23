@@ -93,7 +93,9 @@ def _height_curvature(p: wp.array(dtype=wp.float64), normal: wp.array(dtype=wp.f
     yy = (heights[1,2]+heights[1,0]-two*heights[1,1])/(h[b]*h[b])
     xy = (heights[2,2]-heights[2,0]-heights[0,2]+heights[0,0])/(wp.float64(4.)*h[a]*h[b])
     den = one+x*x+y*y
-    height_k[q] = -((one+y*y)*xx+(one+x*x)*yy-two*x*y*xy)/(den*wp.sqrt(den))
+    k_val = -((one+y*y)*xx+(one+x*x)*yy-two*x*y*xy)/(den*wp.sqrt(den))
+    k_lim = one/wp.min(h[0], wp.min(h[1], h[2]))
+    height_k[q] = wp.clamp(k_val, -k_lim, k_lim)
     weight[q] = p[q]*(one-p[q])
 
 

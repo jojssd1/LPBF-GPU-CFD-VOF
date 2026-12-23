@@ -220,6 +220,7 @@ if WARP_AVAILABLE:
         t_min: wp.float64,
         n_tab: int,
         mode: int,
+        void_thr: wp.float64,
         n_cells: int,
     ):
         """mode=0: IBF GFM p_rec; mode=1: CSF keyhole damping p_rec*(fl>0.5)."""
@@ -239,7 +240,7 @@ if WARP_AVAILABLE:
         g_phi = phi_g * phi_g * (wp.float64(3.0) - wp.float64(2.0) * phi_g)
         if mode == 2:
             g_phi = wp.float64(0.)
-            if phi_arr[idx] > wp.float64(0.):
+            if phi_arr[idx] >= void_thr:
                 g_phi = wp.float64(1.)
         p_out[idx] = _lookup_1k(T_arr[idx], p_tab, t_min, n_tab) * g_rec * g_phi
 
@@ -419,6 +420,7 @@ def recoil_gfm_device(
     nc: int,
     factor: float = ANISIMOV,
     mode: str = "gfm",
+    void_thr: float = 0.05,
     **recoil_kw,
 ):
     """Populate cell-centred recoil pressure directly into out_w (gfm, damp or void)."""
@@ -426,7 +428,7 @@ def recoil_gfm_device(
     mode_id = {"gfm": 0, "damp": 1, "void": 2}[mode]
     wp.launch(
         _recoil_gfm_or_damp_kernel, dim=int(nc),
-        inputs=[T_w, phi_w, fl_w, p_tab, out_w, wp.float64(_T_MIN_TAB), int(_N_TAB), mode_id, int(nc)],
+        inputs=[T_w, phi_w, fl_w, p_tab, out_w, wp.float64(_T_MIN_TAB), int(_N_TAB), mode_id, wp.float64(float(void_thr)), int(nc)],
         device=_DEV,
     )
     return out_w

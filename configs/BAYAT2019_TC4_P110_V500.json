@@ -1,7 +1,7 @@
 {
   "case_id": "BAYAT2019_TC4_P110_V500",
-  "description": "Bayat et al. (2019, KU Leuven + DTU, Additive Manufacturing 30, 100835) P110 benchmark: Ti-6Al-4V single-track L-PBF, 30 um powder layer, 110 W, 500 mm/s, r_b=25 um",
-  "material_card": "data/tc4_lpbf_thermal_v1.json",
+  "description": "Bayat et al. (2019, KU Leuven + DTU, Additive Manufacturing 30, 100835) P110 threshold benchmark: Ti-6Al-4V single-track L-PBF, 30 um powder layer, 110 W, 500 mm/s, r_b=25 um. FLOW-3D Table 2 ground truth: D_kh=41.8 um, Melt_D=101.0 um, Vol=2.52e-12 m^3, 0 pores.",
+  "material_card": "data/bayat2019_benchmark/bayat2019_tc4_table1_card.json",
   "power_W": 110.0,
   "speed_mm_s": 500.0,
   "r_surface_um": 25.0,
@@ -15,12 +15,12 @@
   "sigma_N_per_m": 1.5,
   "dgamma_dT_N_per_m_K": -0.00026,
   "mu_Pa_s": 0.005,
-  "eta": 0.40,
-  "n_refract": 3.5,
-  "k_extinct": 5.15,
-  "k_extinct_solid": 5.15,
+  "eta": 0.3279,
+  "n_refract": 4.90,
+  "k_extinct": 5.00,
+  "k_extinct_solid": 5.00,
   "T_boil_K": 3315.0,
   "L_vap_J_per_kg": 9700000.0,
-  "M_mol_kg_per_mol": 0.0459,
+  "M_mol_kg_per_mol": 0.042638,
   "raytrace_ell_um": 2.0
 }

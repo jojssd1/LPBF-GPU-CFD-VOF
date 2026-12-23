@@ -1,0 +1,41 @@
+{
+  "card_version": 2,
+  "profile": "bayat2019_tc4_table1_exact",
+  "status": "benchmark_exact_table1_card_for_bayat2019_addmanuf_100835",
+  "material": "Ti-6Al-4V (Bayat et al. 2019 Table 1)",
+  "temperature_unit": "K",
+  "minimum_use_temperature_K": 293.15,
+  "extrapolation": "piecewise-linear in T; endpoint hold outside [293.15, 5000.0] K; piecewise-constant solid (<=1878 K) and liquid (>=1928 K) per Bayat et al. (2019, Additive Manufacturing 30, 100835) Table 1",
+  "conductivity_reduction": "(2*k_xy+k_z)/3 computed by TabulatedMaterial.from_card; isotropic k_xy=k_z",
+  "source": {
+    "reference": "M. Bayat, A. Thanki, S. Mohanty, A. Witvrouw, S. Yang, J. Thorborg, N.S. Tiedje, J.H. Hattel, Keyhole-induced porosities in Laser-based Powder Bed Fusion (L-PBF) of Ti6Al4V: High-fidelity modelling and experimental validation, Additive Manufacturing 30 (2019) 100835, Table 1."
+  },
+  "parameters": {
+    "rho_solid": 4400.0,
+    "latent_heat": 286000.0,
+    "T_solidus": 1878.0,
+    "T_liquidus": 1928.0
+  },
+  "tables": {
+    "cp": {
+      "unit": "J/kg/K",
+      "T": [293.15, 1878.0, 1928.0, 5000.0],
+      "v": [573.0, 573.0, 750.0, 750.0]
+    },
+    "rho": {
+      "unit": "kg/m^3",
+      "T": [293.15, 1878.0, 1928.0, 5000.0],
+      "v": [4400.0, 4400.0, 4400.0, 4400.0]
+    },
+    "k_xy": {
+      "unit": "W/m/K",
+      "T": [293.15, 1878.0, 1928.0, 5000.0],
+      "v": [13.0, 13.0, 33.0, 33.0]
+    },
+    "k_z": {
+      "unit": "W/m/K",
+      "T": [293.15, 1878.0, 1928.0, 5000.0],
+      "v": [13.0, 13.0, 33.0, 33.0]
+    }
+  }
+}

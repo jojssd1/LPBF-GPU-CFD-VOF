@@ -567,7 +567,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                 length = hi
             elif ph < ft(1.0):
                 f, grad = wp_plane_at(pos, i, j, k, ny, nz, dx, dy, dz, ph, m, a)
-                if f > ray_eps:
+                if f > ray_eps*wp.min(dx, wp.min(dy, dz)):
                     break
                 slope = wp.dot(grad, d)
                 if slope > ft(0.0):
@@ -963,7 +963,7 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
             else:
                 wp_deposit(power_out, units, scale, hit_i, hit_j, hit_k, p_dep)
 
-            if bounce == 0 and straight_steps == 0:
+            if bounce == 0:
                 p_first += p_dep
             else:
                 p_multi += p_dep

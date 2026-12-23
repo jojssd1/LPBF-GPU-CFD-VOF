@@ -926,6 +926,17 @@ class GPUResidentState:
         else:
             self.vapor_cond = None
 
+        # Optional single-phase void enclosed cold-bubble condensation pressure
+        if self.single_void and os.environ.get("LPBF_VOID_BUBBLE_COND", "0").strip() == "1":
+            from .void_bubble_cond import VoidBubbleCondensation
+            self.void_bubble_cond = VoidBubbleCondensation(
+                self.nx, self.ny, self.nz, half_y=(flow_cfg.symmetry == (1, -1))
+            )
+            self.mc["void_p_cond"] = self.void_bubble_cond.p_cond
+        else:
+            self.void_bubble_cond = None
+            self.mc["void_p_cond"] = None
+
         # Optional tabulated liquid viscosity mu_l(T) nodes in GPU VRAM
         mu_T = getattr(material, "mu_T_nodes", None)
         mu_v = getattr(material, "mu_nodes", None)
@@ -1199,7 +1210,8 @@ class GPUResidentState:
             if cfg.recoil_in_gfm:
                 recoil_gfm_device(
                     self.T, self.phi, self.fl, p_rec_gfm_w, nc,
-                    factor=cfg.recoil_factor, mode="void" if single_void else "gfm", **_rec_kw,
+                    factor=cfg.recoil_factor, mode="void" if single_void else "gfm",
+                    void_thr=void_thr, **_rec_kw,
                 )
             elif use_lit_csf:
                 p_rec_gfm_w.zero_()
@@ -1345,6 +1357,12 @@ class GPUResidentState:
                 T_liq=float(mat.T_liq),
                 dx=dx, dy=dy, dz=dz, dt=dt,
                 tau_cond_s=self._vapor_cond_tau_s,
+            )
+        if self.void_bubble_cond is not None:
+            self.void_bubble_cond.update(
+                self.phi, self.T, void_thr,
+                T_boil=float(cfg.T_boil_K),
+                T_liq=float(mat.T_liq),
             )
 
         _tp, t_viscous_s, t_face_jump_s, t_h2d, t_cg, t3, iters, res = run_fused_visc_mg_device(
