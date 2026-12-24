@@ -452,6 +452,21 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                     if f < ft(0.0):
                         hit = int(1)
                         length = ft(0.0)
+                        # Use the cell's physical PLIC surface normal on exposed-face
+                        # staircase ledges instead of the grid-face normal, preventing
+                        # artificial 180-deg retro-reflection out of steep keyholes.
+                        g_len = wp.length(grad)
+                        if g_len > eps_nrm:
+                            if slope < ft(0.0):
+                                entry = grad / g_len
+                            else:
+                                # Steep slightly-overhanging wall clipped on a horizontal
+                                # PLIC discontinuity step: project onto the grazing wall normal.
+                                n_raw = grad / g_len
+                                g_perp = n_raw - wp.dot(n_raw, d) * d
+                                gp_len = wp.length(g_perp)
+                                if gp_len >= ft(0.2):
+                                    entry = wp.normalize(g_perp - ft(1.0e-3) * d)
                     elif slope < ft(0.0) and f < -slope * length:
                         hit = int(1)
                         length = -f / slope
@@ -973,6 +988,20 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                 deepest = wp.max(deepest, bounce)
                 reflected = wp.normalize(d + ft(2.0) * cos_th * n_out)
                 rpos = hit_pos + ray_eps * h_min * (n_out + reflected)
+                ph_hit = phi[hit_i, hit_j, hit_k]
+                if ph_hit < ft(1.0) and _void_box_edge((hit_i*ny+hit_j)*nz+hit_k, plane_n, plane_a) <= wp.float64(0.0):
+                    f_hit, g_hit = wp_plane_at(
+                        hit_pos, hit_i, hit_j, hit_k, ny, nz, dx, dy, dz, ph_hit, plane_n, plane_a)
+                    g_len = wp.length(g_hit)
+                    if f_hit < ft(0.0) and g_len > eps_nrm and wp.dot(n_out, g_hit) > ft(0.2) * g_len:
+                        # Lift reflected ray onto the exterior (f > 0) side of the cell's
+                        # PLIC plane along +g_hit/|g_hit| so grazing/downward reflections
+                        # cannot self-intersect the same cell.
+                        n_lift = g_hit / g_len
+                        rpos = hit_pos + (-f_hit / g_len + ray_eps * h_min) * n_lift + ray_eps * h_min * reflected
+                if y_symmetry == 1 and rpos[1] < ft(0.0):
+                    rpos = vt(rpos[0], -rpos[1], rpos[2])
+                    reflected = vt(reflected[0], -reflected[1], reflected[2])
                 pr = wp.max(ft(0.0), p_rem * coverage - p_abs)
                 pt = p_rem * (ft(1.0) - coverage)
                 # Fold sub-cutoff branches into the larger outgoing bundle.

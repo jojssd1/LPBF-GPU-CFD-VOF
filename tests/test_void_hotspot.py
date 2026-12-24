@@ -145,6 +145,32 @@ def test_thin_sheet_and_cutoff(monkeypatch):
     assert limited["cutoff_power_W"] > 0 and limited["escaped_power_W"] == 0
 
 
+def test_steep_keyhole_wall_no_staircase_retroreflection(monkeypatch):
+    """A vertical ray hitting an exposed horizontal PLIC staircase ledge on a steep
+    (and slightly overhanging) keyhole wall must reflect downward into the cavity
+    for multiple reflections rather than retro-reflecting 180 deg straight up."""
+    nx, ny, nz = 15, 7, 24
+    phi = np.ones((nx, ny, nz), dtype=float)
+    # Carve a narrow steep keyhole: rear wall at i=4, front wall tilts from x=9.0 (top) to x=7.2 (bottom)
+    for k in range(4, nz):
+        x_hi = 7.2 + 1.8 * (k - 4) / (nz - 5)
+        if k == 14:
+            x_hi = 7.55  # slight overhang: cell (7, *, 15) is void (phi=0), cell (7, *, 14) is phi=0.45
+        for i in range(4, nx):
+            if i < int(x_hi):
+                phi[i, :, k] = 0.0
+            elif i == int(x_hi):
+                phi[i, :, k] = float(np.clip(1.0 - (x_hi - i), 0.0, 1.0))
+    # Ray drops at x=7.85 directly onto the exposed horizontal top face of partial cell (7, 3, 14)
+    a, info = trace(monkeypatch, phi, (7.85, 3.5, 23.8), (0., 0., -1.),
+                    ell=0.5, max_bounces=16, dx=4.0e-6)
+    assert info["energy_balance_error_W"] < 2e-13
+    # Must penetrate deep into the keyhole (k < 12) via multiple reflections instead of 1-bounce escape
+    assert info["max_bounces_observed"] >= 3
+    assert info["effective_absorptivity"] > 0.70, f"Staircase retro-reflection lost power: {info}"
+    assert a[:, :, :12].sum() > 0.15, f"Deep keyhole starved of power: deep={a[:, :, :12].sum()}"
+
+
 def test_enthalpy_round_trip_cooling_and_legacy():
     from lpbf_ops.two_fluid_thermal import _tf_E_to_T_kernel, _tf_build_Hm_Hg_kernel
 
