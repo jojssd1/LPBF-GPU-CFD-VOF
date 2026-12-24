@@ -51,8 +51,8 @@ python -u run_coupled_case.py \
   --card data/tc4_lpbf_thermal_v1.json \
   --physics-from-config \
   --nx 120 --ny 24 --nz 48 --n-metal 30 --dx-um 6.0 --half-y \
-  --powder-json data/bayat2019_benchmark/powder_bayat2019_30um.json \
-  --scan-path-json data/bayat2019_benchmark/scan_path_bayat2019_p110.json \
+  --powder-json data/bayat2019_benchmark/powder_bayat2019_p110_30um_4um.json \
+  --scan-path-json data/bayat2019_benchmark/scan_path_bayat2019_p110_4um.json \
   --no-freeze-solid \
   --laser-mode raytrace --rays-per-axis 24 --max-bounces 16 --raytrace-ell-um 2.0 \
   --capillary gfm --capillary-theta 0.25 --no-recoil-in-gfm \
@@ -66,4 +66,4 @@ python -u run_coupled_case.py \
 SIM_RC=$?
 set -e
 echo "=== Solver exited with code $SIM_RC ==="
-exit 0
+exit "$SIM_RC"

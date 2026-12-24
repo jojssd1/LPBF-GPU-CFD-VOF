@@ -68,4 +68,4 @@ python -u run_coupled_case.py \
 SIM_RC=$?
 set -e
 echo "=== Solver exited with code $SIM_RC ==="
-exit 0
+exit "$SIM_RC"

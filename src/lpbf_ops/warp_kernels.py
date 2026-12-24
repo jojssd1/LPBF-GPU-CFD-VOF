@@ -1542,8 +1542,9 @@ def trace_keyhole_rays_warp_or_cpu(
     p = np.asarray(phi, dtype=np.float64)
     nx, ny, nz = p.shape
     lx, ly, lz = nx * dx, ny * dy, nz * dz
+    z_eps = 1e-4 if prec == "fp32" else 1e-9
     origins, dirs, powers, p_in = build_gaussian_rays(
-        params, float(bx), float(by), lz - 1e-9 * dz, lx, ly, dx=dx, dy=dy
+        params, float(bx), float(by), lz - z_eps * dz, lx, ly, dx=dx, dy=dy
     )
     if origins.shape[0] == 0:
         return np.zeros((nx, ny, nz), dtype=np.float64), {
@@ -1746,8 +1747,9 @@ def trace_keyhole_rays_device(
     if single and not use_plic and getattr(params, "drude", None) is not None:
         raise ValueError("2280832 uses temperature-dependent Fresnel optics. A Drude card requires PLIC.")
     lx, ly, lz = nx * dx, ny * dy, nz * dz
+    z_eps = 1e-4 if prec == "fp32" else 1e-9
     origins, dirs, powers, p_in = build_gaussian_rays(
-        params, float(bx), float(by), lz - 1e-9 * dz, lx, ly, dx=dx, dy=dy,
+        params, float(bx), float(by), lz - z_eps * dz, lx, ly, dx=dx, dy=dy,
         group_cells=single,
     )
     if origins.shape[0] == 0:

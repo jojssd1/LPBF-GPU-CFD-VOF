@@ -230,5 +230,9 @@ def main() -> int:
     return 0 if ok else 1
 
 
+def test_raytrace_coupled_warp():
+    assert main() == 0
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

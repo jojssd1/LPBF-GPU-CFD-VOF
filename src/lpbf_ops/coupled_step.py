@@ -668,7 +668,8 @@ def coupled_free_surface_step(
         alpha_gas = k_gas / max(Cg, 1.0)
         alpha_max = max(alpha_metal, alpha_gas)
         fo_sum = alpha_max * dt * (1.0 / (dx * dx) + 1.0 / (dy * dy) + 1.0 / (dz * dz))
-        n_cond_sub = max(1, int(np.ceil(fo_sum / max(flow_cfg.max_cond_fo, 1e-3))))
+        safe_max_fo = min(max(flow_cfg.max_cond_fo, 1e-3), 0.24)
+        n_cond_sub = max(1, int(np.ceil(fo_sum / safe_max_fo)))
 
         use_thermal_warp = (str(flow_cfg.thermal_backend).lower() == "warp" and THERMAL_WARP_AVAILABLE)
         open_top_tf = (_os_tf.environ.get("LPBF_OPEN_TOP_P", "0").strip() == "1")
@@ -697,7 +698,8 @@ def coupled_free_surface_step(
             _k_max_m = min(_k_max_m, float(_kc_s))
         alpha_max = _k_max_m / max(material.rho_s * cp_min, 1.0)
         fo_sum = alpha_max * dt * (1.0 / (dx * dx) + 1.0 / (dy * dy) + 1.0 / (dz * dz))
-        n_cond_sub = max(1, int(np.ceil(fo_sum / max(flow_cfg.max_cond_fo, 1e-3))))
+        safe_max_fo = min(max(flow_cfg.max_cond_fo, 1e-3), 0.24)
+        n_cond_sub = max(1, int(np.ceil(fo_sum / safe_max_fo)))
         dt_cond = dt / n_cond_sub
 
         use_thermal_warp = (str(flow_cfg.thermal_backend).lower() == "warp" and THERMAL_WARP_AVAILABLE)
