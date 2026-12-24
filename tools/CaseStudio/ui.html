@@ -1,0 +1,1939 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LPBF Case Studio · 四接口仿真配置工作台</title>
+<style>
+:root{
+  --paper:#f6f5f2; --card:#ffffff; --ink:#191c22; --ink2:#4c535d; --ink3:#8b919a;
+  --hair:#e7e4de; --hair2:#f0ede8;
+  --accent:#1f3b63; --accent-soft:#eef3f9;
+  --ok:#2e7d52; --ok-bg:#edf7f1;
+  --warn:#a86214; --warn-bg:#fdf4e8;
+  --bad:#a63333; --bad-bg:#fdecec;
+  --shadow:0 1px 2px rgba(20,24,31,.04), 0 12px 32px -18px rgba(20,24,31,.24);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;background:var(--paper);color:var(--ink);
+  font:13.5px/1.55 "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+header{
+  height:56px;display:flex;align-items:center;gap:14px;padding:0 20px;
+  background:rgba(255,255,255,.88);backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--hair);position:sticky;top:0;z-index:20;
+}
+.mark{width:26px;height:26px;border-radius:8px;background:var(--ink);position:relative;flex:0 0 auto}
+.mark:after{
+  content:"";position:absolute;inset:6px;border-radius:4px;
+  background:linear-gradient(135deg,#e2ebf6,#1f3b63);
+}
+h1{font-size:15px;font-weight:650;margin:0;letter-spacing:.01em}
+h1 em{
+  font-style:normal;color:var(--ink3);font-weight:500;margin-left:8px;
+  font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;
+}
+.grow{flex:1}
+.preset-bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.chip{
+  font-size:11.5px;padding:5px 10px;border-radius:999px;border:1px solid var(--hair);
+  background:#fff;color:var(--ink2);cursor:pointer;transition:.14s;user-select:none;
+}
+.chip:hover{border-color:#c6c0b3;color:var(--ink)}
+.chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.conn-pill{
+  font-size:11px;padding:4px 9px;border-radius:999px;display:flex;align-items:center;gap:6px;
+  border:1px solid var(--hair);background:#fff;color:var(--ink2);
+}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ink3)}
+.dot.live{background:var(--ok);box-shadow:0 0 0 3px rgba(46,125,82,.14)}
+main{display:grid;grid-template-columns:430px 1fr;height:calc(100vh - 56px)}
+aside{
+  border-right:1px solid var(--hair);overflow:hidden;display:flex;flex-direction:column;
+  background:linear-gradient(180deg,#fbfaf8,#f6f5f2);
+}
+.if-tabs{
+  display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--hair);
+  background:#fff;flex:0 0 auto;
+}
+.if-tab{
+  border:0;background:transparent;padding:10px 6px;font:600 12px/1.25 inherit;
+  color:var(--ink3);cursor:pointer;border-bottom:2px solid transparent;transition:.14s;
+  display:flex;flex-direction:column;align-items:center;gap:2px;
+}
+.if-tab span.num{font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;opacity:.75}
+.if-tab:hover{color:var(--ink)}
+.if-tab.on{color:var(--accent);border-bottom-color:var(--accent);background:var(--accent-soft)}
+.if-tab.has-err{color:var(--bad)}
+.panel-scroll{flex:1;overflow-y:auto;padding:16px 18px 18px;min-height:0}
+.panel-scroll::-webkit-scrollbar{width:8px}
+.panel-scroll::-webkit-scrollbar-thumb{background:#d9d4cb;border-radius:6px}
+.panel-foot{
+  border-top:1px solid var(--hair);padding:11px 16px;display:grid;grid-template-columns:1fr 1fr;gap:8px;
+  background:rgba(251,250,248,.96);
+}
+.panel-foot .full{grid-column:1 / -1}
+.pane{display:none}
+.pane.on{display:block}
+.blk{margin-bottom:18px}
+.sec{
+  display:flex;align-items:center;gap:9px;margin:0 0 10px;
+  font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3);font-weight:700;
+}
+.sec:after{content:"";flex:1;height:1px;background:var(--hair)}
+.row{display:grid;gap:9px;margin-bottom:9px}
+.r2{grid-template-columns:1fr 1fr}
+.r3{grid-template-columns:1fr 1fr 1fr}
+label{display:block;font-size:11px;color:var(--ink2);margin-bottom:3px;font-weight:500}
+label small{color:var(--ink3);font-weight:400}
+input,select{
+  width:100%;font:12.5px/1.35 inherit;color:var(--ink);background:#fff;
+  border:1px solid var(--hair);border-radius:8px;padding:7px 9px;
+  font-variant-numeric:tabular-nums;transition:border-color .14s,box-shadow .14s;
+}
+input:focus,select:focus{
+  outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(31,59,99,.09);
+}
+input:disabled,select:disabled{background:#f0eee9;color:var(--ink3);cursor:not-allowed}
+.seg{
+  display:flex;border:1px solid var(--hair);border-radius:8px;overflow:hidden;
+  margin-bottom:10px;background:#fff;
+}
+.seg button{
+  flex:1;border:0;background:transparent;padding:7px 4px;font:550 11.5px/1 inherit;
+  color:var(--ink3);cursor:pointer;transition:.13s;
+}
+.seg button+button{border-left:1px solid var(--hair)}
+.seg button.on{background:var(--ink);color:#fff}
+.lock-note{
+  font-size:11.5px;line-height:1.45;padding:7px 10px;border-radius:8px;
+  background:var(--accent-soft);color:var(--accent);border:1px solid #d5e0ee;margin:6px 0 10px;
+}
+.toggle-row{
+  display:flex;align-items:center;justify-content:space-between;padding:6px 0;
+  border-bottom:1px dashed var(--hair);font-size:12px;color:var(--ink2);
+}
+.toggle-row input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+.btn{
+  padding:9px 12px;border-radius:9px;font:600 12.5px/1 inherit;cursor:pointer;
+  transition:.13s;border:1px solid transparent;text-align:center;
+}
+.btn.primary{background:var(--ink);color:#fff}
+.btn.primary:hover{background:#2a303a}
+.btn.primary:disabled{background:#b9b6af;cursor:not-allowed}
+.btn.ghost{background:#fff;color:var(--ink2);border-color:var(--hair)}
+.btn.ghost:hover{border-color:#c2bcb0;color:var(--ink)}
+.btn.accent{background:var(--accent);color:#fff}
+.btn.accent:hover{background:#294c7e}
+.stage{display:flex;flex-direction:column;min-width:0;overflow:hidden}
+.val-bar{
+  padding:9px 18px;border-bottom:1px solid var(--hair);background:#fff;
+  display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;
+}
+.badge{
+  font-size:11px;font-weight:700;padding:4px 10px;border-radius:999px;
+  letter-spacing:.04em;flex:0 0 auto;
+}
+.badge.ok{background:var(--ok-bg);color:var(--ok);border:1px solid #c3e4d0}
+.badge.warn{background:var(--warn-bg);color:var(--warn);border:1px solid #f0d7b1}
+.badge.bad{background:var(--bad-bg);color:var(--bad);border:1px solid #f0c0c0}
+.val-list{display:flex;gap:6px;flex-wrap:wrap;flex:1;min-width:200px}
+.val-item{
+  font-size:11.5px;padding:3px 9px;border-radius:6px;line-height:1.4;
+}
+.val-item.err{background:var(--bad-bg);color:var(--bad)}
+.val-item.warn{background:var(--warn-bg);color:var(--warn)}
+.val-item.ok{background:var(--ok-bg);color:var(--ok)}
+.view-bar{
+  display:flex;align-items:center;gap:10px;padding:9px 18px;
+  border-bottom:1px solid var(--hair);background:rgba(255,255,255,.58);flex-wrap:wrap;
+}
+.vtabs{display:flex;gap:6px}
+.vtab{
+  font-size:12px;font-weight:600;padding:6px 12px;border-radius:8px;border:1px solid var(--hair);
+  background:#fff;color:var(--ink2);cursor:pointer;
+}
+.vtab.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.kpis{display:flex;gap:7px;flex-wrap:wrap;margin-left:auto}
+.kpi{
+  background:#fff;border:1px solid var(--hair);border-radius:8px;padding:4px 9px;
+  font-size:11px;color:var(--ink3);display:flex;gap:5px;align-items:baseline;
+}
+.kpi b{font-size:12.5px;color:var(--ink);font-weight:650;font-variant-numeric:tabular-nums}
+.stage-body{flex:1;overflow-y:auto;padding:16px 18px 22px;min-height:0}
+.vpane{display:none}
+.vpane.on{display:block}
+.grid2{display:grid;grid-template-columns:1.15fr 1fr;gap:14px;align-items:stretch}
+.card{
+  background:var(--card);border:1px solid var(--hair);border-radius:12px;
+  padding:14px 16px;box-shadow:var(--shadow);
+}
+.card h3{
+  margin:0 0 10px;font-size:12.5px;font-weight:650;color:var(--ink);
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+}
+.card h3 span{font-size:11px;font-weight:450;color:var(--ink3)}
+canvas{width:100%;display:block;border-radius:8px;background:#faf9f6;border:1px solid var(--hair2)}
+.cb-row{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:11px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.cb-grad{
+  flex:1;height:10px;border-radius:999px;border:1px solid rgba(0,0,0,.08);
+  background:linear-gradient(90deg,#30123b,#4662d7,#36aaf9,#1ae4b6,#72fe5e,#c8ef34,#faba39,#f66b19,#c82904,#7a0403);
+}
+.json-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.jtab{
+  font:600 11.5px/1 Consolas,monospace;padding:6px 11px;border-radius:7px;
+  border:1px solid var(--hair);background:#fff;color:var(--ink2);cursor:pointer;
+}
+.jtab.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+pre.code{
+  margin:0;padding:12px 14px;border-radius:9px;background:#181c24;color:#e6ecf5;
+  font:12px/1.55 Consolas,"Cascadia Mono",monospace;overflow:auto;max-height:430px;
+}
+.cmd-box{
+  margin-top:12px;padding:10px 12px;border-radius:9px;background:#f3f1ec;
+  border:1px solid var(--hair);font:11.5px/1.55 Consolas,monospace;color:#27303f;
+  white-space:pre-wrap;word-break:break-all;
+}
+.toast{
+  position:fixed;left:50%;bottom:22px;transform:translate(-50%,16px);opacity:0;
+  background:var(--ink);color:#fff;padding:9px 16px;border-radius:9px;font-size:12.5px;
+  transition:.22s;pointer-events:none;z-index:50;box-shadow:0 12px 26px -14px rgba(0,0,0,.6);
+}
+.toast.show{transform:translate(-50%,0);opacity:1}
+@media (max-width:1100px){
+  main{grid-template-columns:1fr;height:auto}
+  .grid2{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="mark"></div>
+  <h1>LPBF Case Studio <em>四接口 JSON 配置工作台</em></h1>
+  <div class="grow"></div>
+  <div class="preset-bar" id="presetBar">
+    <button class="chip on" data-preset="nist">NIST AM-Bench 2022</button>
+    <button class="chip" data-preset="bayat">Bayat 2019 P170</button>
+    <button class="chip" data-preset="flow3d">FLOW-3D S3 三道</button>
+    <button class="chip" data-preset="corering">点环光演示 Core-Ring</button>
+  </div>
+  <div class="conn-pill" id="connPill"><span class="dot" id="connDot"></span><span id="connText">离线独立模式</span></div>
+</header>
+
+<main>
+  <aside>
+    <div class="if-tabs">
+      <button class="if-tab on" data-tab="geom"><span class="num">IF 1</span>粉末床/域</button>
+      <button class="if-tab" data-tab="mat"><span class="num">IF 2</span>材料卡</button>
+      <button class="if-tab" data-tab="laser"><span class="num">IF 3</span>激光/光斑</button>
+      <button class="if-tab" data-tab="model"><span class="num">IF 4</span>反射/模型</button>
+    </div>
+
+    <div class="panel-scroll">
+      <!-- ================= IF 1: GEOMETRY & POWDER BED ================= -->
+      <div class="pane on" id="pane-geom">
+        <div class="blk">
+          <div class="sec">算例标识</div>
+          <label>算例 ID <code>case_id</code></label>
+          <input id="case_id" value="NIST_AMB2022_Ti64_Scan">
+        </div>
+
+        <div class="blk">
+          <div class="sec">表面形态 <code>surface_mode</code></div>
+          <div class="seg" id="surfaceModeSeg">
+            <button data-val="bare_plate" class="on">裸板 bare_plate</button>
+            <button data-val="powder_bed">粉末床 powder_bed</button>
+          </div>
+          <div id="powderBlock" style="display:none">
+            <label>粉末床 JSON <code>powder_json</code> <small>对接 PowderBedStudio</small></label>
+            <input id="powder_json" list="powderList" value="data/bayat2019_benchmark/powder_bayat2019_p170_30um.json">
+            <datalist id="powderList"></datalist>
+            <div class="row r2" style="margin-top:8px">
+              <div>
+                <label>名义铺粉厚度 [μm]</label>
+                <input id="powder_layer_um" type="number" step="1" min="0" value="30">
+              </div>
+              <div style="display:flex;align-items:flex-end">
+                <button class="btn ghost" style="width:100%" id="btnLoadPowder">加载真实球体预览</button>
+              </div>
+            </div>
+            <button class="btn accent" style="width:100%;margin-top:6px" id="btnOpenPowderStudio">打开「铺粉神器」生成新粉末床</button>
+          </div>
+        </div>
+
+        <div class="blk">
+          <div class="sec">计算域与网格</div>
+          <div class="row r3">
+            <div><label>nx</label><input id="nx" type="number" min="8" step="1" value="160"></div>
+            <div><label>ny</label><input id="ny" type="number" min="4" step="1" value="56"></div>
+            <div><label>nz</label><input id="nz" type="number" min="8" step="1" value="80"></div>
+          </div>
+          <div class="row r2">
+            <div><label>网格尺寸 <code>dx</code> [μm]</label><input id="dx_um" type="number" min="0.5" step="0.5" value="3.0"></div>
+            <div><label>基板层数 <code>n_metal</code></label><input id="n_metal" type="number" min="1" step="1" value="64"></div>
+          </div>
+          <div class="row r2">
+            <div><label>初始温度 <code>T0</code> [K]</label><input id="T0_K" type="number" step="10" value="300"></div>
+            <div><label>底面恒温 <code>bottom_T</code> [K]</label><input id="bottom_T_K" type="number" step="10" value="300"></div>
+          </div>
+          <div class="toggle-row">
+            <span>启用 Y=0 半域对称 <code>half_y</code></span>
+            <input id="half_y" type="checkbox" checked>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= IF 2: MATERIAL CARD ================= -->
+      <div class="pane" id="pane-mat">
+        <div class="blk">
+          <div class="sec">基础热物性 <code>MaterialSpec</code></div>
+          <label>材料名称</label>
+          <input id="mat_name" value="Ti-6Al-4V (TC4)">
+          <label style="margin-top:8px">热物性表文件 <code>thermal_card</code></label>
+          <input id="mat_card" list="cardList" value="data/tc4_lpbf_thermal_v1.json">
+          <datalist id="cardList"></datalist>
+          <div class="row r3" style="margin-top:8px">
+            <div><label>ρ_l [kg/m³]</label><input id="rho_liquid" type="number" step="1" value="4405"></div>
+            <div><label>ρ_g [kg/m³]</label><input id="rho_gas" type="number" step="0.1" value="15.0"></div>
+            <div><label>μ_l [Pa·s]</label><input id="mu_liquid" type="number" step="0.0005" value="0.0045"></div>
+          </div>
+          <div class="row r3">
+            <div><label>σ [N/m]</label><input id="sigma" type="number" step="0.05" value="1.65"></div>
+            <div><label>dσ/dT [N/m·K]</label><input id="dgamma_dT" type="number" step="0.00002" value="-0.00026"></div>
+            <div><label>k_liq 上限</label><input id="k_liquid_clamp" type="number" step="0.1" value="34.02"></div>
+          </div>
+        </div>
+
+        <div class="blk">
+          <div class="sec">蒸发模型（互斥联合）</div>
+          <div class="seg" id="evapModelSeg">
+            <button data-val="tc4_3comp" class="on">tc4_3comp 三组分卡</button>
+            <button data-val="clausius">clausius 单组分</button>
+          </div>
+          <div class="lock-note" id="evapLockNote">
+            当前使用 NIST-JANAF / NASA-CEA 三组分表（1 atm 沸点自动锁定 <b>3324 K</b>），已禁用单组分 <code>T_boil</code>，杜绝静默覆盖。
+          </div>
+          <div id="evapClausiusFields" style="display:none">
+            <div class="row r3">
+              <div><label>T_boil [K]</label><input id="T_boil_K" type="number" step="1" value="3324"></div>
+              <div><label>L_vap [J/kg]</label><input id="L_vap" type="number" step="100000" value="10500000"></div>
+              <div><label>M_mol [kg/mol]</label><input id="M_mol" type="number" step="0.001" value="0.047867"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="blk">
+          <div class="sec">材料光学模型（互斥联合）</div>
+          <div class="seg" id="opticsModelSeg">
+            <button data-val="temp_nk" class="on">温变 n,k</button>
+            <button data-val="constant_nk">常数 n,k</button>
+            <button data-val="drude">Drude 电阻率</button>
+          </div>
+          <div id="opticsConstFields" style="display:none">
+            <div class="row r3">
+              <div><label>n</label><input id="opt_n" type="number" step="0.1" value="3.5"></div>
+              <div><label>k (液相)</label><input id="opt_k" type="number" step="0.05" value="4.4"></div>
+              <div><label>k_solid</label><input id="opt_k_solid" type="number" step="0.05" value="5.15"></div>
+            </div>
+          </div>
+          <div id="opticsTempFields">
+            <div class="row r2">
+              <div><label>T_solid [K]</label><input id="opt_t_solid" type="number" step="50" value="3200"></div>
+              <div><label>T_hot [K]</label><input id="opt_t_hot" type="number" step="50" value="4200"></div>
+            </div>
+            <div class="row r3">
+              <div><label>n (参考)</label><input id="opt_n_temp" type="number" step="0.1" value="3.5"></div>
+              <div><label>k_solid</label><input id="opt_k_solid_temp" type="number" step="0.05" value="5.2"></div>
+              <div><label>k_hot</label><input id="opt_k_hot_temp" type="number" step="0.05" value="3.0"></div>
+            </div>
+          </div>
+          <div id="opticsDrudeFields" style="display:none">
+            <div class="lock-note">Drude 模式从材料卡的电阻率表 ρ(T) 计算复折射率 (n, k)，自动禁止手工填入 <code>k_solid</code>。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= IF 3: LASER PROCESS & BEAM SHAPING ================= -->
+      <div class="pane" id="pane-laser">
+        <div class="blk">
+          <div class="sec">基础工艺参数 <code>LaserSpec</code></div>
+          <div class="row r2">
+            <div><label>激光功率 <code>P</code> [W]</label><input id="power_W" type="number" min="1" step="5" value="196.2"></div>
+            <div><label>扫描速度 <code>V</code> [mm/s]</label><input id="speed_mm_s" type="number" min="1" step="10" value="700"></div>
+          </div>
+          <div class="row r2">
+            <div><label>波长 <code>λ</code> [nm]</label><input id="wavelength_nm" type="number" step="1" value="1070"></div>
+            <div><label>入射倾角 <code>tilt</code> [deg]</label><input id="beam_tilt_deg" type="number" step="0.5" value="7.0"></div>
+          </div>
+          <div class="row r2">
+            <div><label>起点 <code>x0</code> [μm]</label><input id="beam_x0_um" type="number" step="5" value="60"></div>
+            <div><label>起点 <code>y0</code> [μm] <small>half_y 时固定 0</small></label><input id="beam_y0_um" type="number" step="5" value="0"></div>
+          </div>
+        </div>
+
+        <div class="blk">
+          <div class="sec">激光类型与光斑整形 <code>beam_type</code></div>
+          <div class="seg" id="beamTypeSeg">
+            <button data-val="gaussian" class="on">高斯</button>
+            <button data-val="tophat">平顶</button>
+            <button data-val="ring">环形</button>
+            <button data-val="core_ring">点环光</button>
+          </div>
+
+          <!-- Gaussian -->
+          <div id="beamGaussian">
+            <div class="row r2">
+              <div><label>光斑半径 <code>r0</code> (1/e²) [μm]</label><input id="g_r0_um" type="number" min="1" step="0.5" value="61.25"></div>
+              <div><label>椭圆 Y 半径 <code>ry</code> [μm] <small>同 r0 为圆斑</small></label><input id="g_ry_um" type="number" min="1" step="0.5" value="61.25"></div>
+            </div>
+          </div>
+
+          <!-- Top-hat -->
+          <div id="beamTophat" style="display:none">
+            <div class="row r2">
+              <div><label>平顶半径 <code>r0</code> [μm]</label><input id="th_r0_um" type="number" min="1" step="1" value="50"></div>
+              <div>
+                <label>边缘阶数 <code>order</code></label>
+                <select id="th_order">
+                  <option value="0">理想硬边平顶</option>
+                  <option value="4">超高斯 n = 4</option>
+                  <option value="8" selected>超高斯 n = 8</option>
+                  <option value="12">超高斯 n = 12</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Ring -->
+          <div id="beamRing" style="display:none">
+            <div class="seg" id="ringModeSeg">
+              <button data-val="gaussian" class="on">高斯环</button>
+              <button data-val="flat">平顶环</button>
+            </div>
+            <div id="ringGaussFields" class="row r2">
+              <div><label>环中心半径 <code>R0</code> [μm]</label><input id="rg_radius_um" type="number" min="1" step="1" value="55"></div>
+              <div><label>环半宽 <code>w_r</code> [μm]</label><input id="rg_width_um" type="number" min="1" step="0.5" value="15"></div>
+            </div>
+            <div id="ringFlatFields" class="row r2" style="display:none">
+              <div><label>内半径 <code>r_in</code> [μm]</label><input id="rf_inner_um" type="number" min="0" step="1" value="35"></div>
+              <div><label>外半径 <code>r_out</code> [μm]</label><input id="rf_outer_um" type="number" min="1" step="1" value="70"></div>
+            </div>
+          </div>
+
+          <!-- Core-Ring -->
+          <div id="beamCoreRing" style="display:none">
+            <div class="row r2">
+              <div><label>芯部功率占比 <code>core_fraction</code></label><input id="cr_frac" type="number" min="0.01" max="0.99" step="0.05" value="0.35"></div>
+              <div><label>芯部半径 <code>core_r0</code> [μm]</label><input id="cr_core_r0_um" type="number" min="1" step="1" value="20"></div>
+            </div>
+            <div class="row r2">
+              <div><label>环中心半径 <code>R0</code> [μm]</label><input id="cr_ring_r_um" type="number" min="1" step="1" value="65"></div>
+              <div><label>环半宽 <code>w_r</code> [μm]</label><input id="cr_ring_w_um" type="number" min="1" step="0.5" value="16"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="blk">
+          <div class="sec">动态波形与扫描路径（可选）</div>
+          <label>实测功率波形 CSV <code>power_csv</code></label>
+          <input id="power_csv" list="csvList" value="data/nist_amb2022/Scan_on_Bare_Metal_Calibrated_Absorption_Data.csv">
+          <datalist id="csvList"></datalist>
+          <label style="margin-top:8px">多道扫描路径 JSON <code>scan_path_json</code></label>
+          <input id="scan_path_json" list="scanPathList" value="">
+          <datalist id="scanPathList"></datalist>
+        </div>
+      </div>
+
+      <!-- ================= IF 4: REFLECTION & PHYSICS MODEL ================= -->
+      <div class="pane" id="pane-model">
+        <div class="blk">
+          <div class="sec">激光反射与吸收 <code>ModelSpec.optics</code></div>
+          <div class="row r2">
+            <div>
+              <label>热源模式 <code>laser_mode</code></label>
+              <select id="laser_mode">
+                <option value="raytrace" selected>raytrace 多重反射</option>
+                <option value="beer_lambert">beer_lambert 体积吸收</option>
+              </select>
+            </div>
+            <div>
+              <label>命中几何 <code>ray_geometry</code></label>
+              <select id="ray_geometry">
+                <option value="plic" selected>plic 精确切面</option>
+                <option value="iso_phi">iso_phi 等值面 (2280832)</option>
+              </select>
+            </div>
+          </div>
+          <div class="row r3">
+            <div>
+              <label>射线采样</label>
+              <select id="ray_sampling">
+                <option value="cell_aligned" selected>网格对齐</option>
+                <option value="fixed_grid">固定轴数</option>
+              </select>
+            </div>
+            <div><label><code>ray_subcell</code></label><input id="ray_subcell" type="number" min="1" max="24" value="12"></div>
+            <div><label><code>rays_per_axis</code></label><input id="rays_per_axis" type="number" min="4" max="128" value="16"></div>
+          </div>
+          <div class="row r2">
+            <div><label>最大反射次数 <code>max_bounces</code></label><input id="max_bounces" type="number" min="1" max="64" value="16"></div>
+            <div><label>光学衰减深度 <code>ell</code> [μm]</label><input id="raytrace_ell_um" type="number" min="0" step="0.5" value="2.0"></div>
+          </div>
+        </div>
+
+        <div class="blk">
+          <div class="sec">流场与界面模型</div>
+          <div class="row r2">
+            <div>
+              <label>相模式 <code>phase_mode</code></label>
+              <select id="phase_mode">
+                <option value="single_phase_void" selected>single_phase_void 单相自由面</option>
+                <option value="two_phase">two_phase 气液双相流</option>
+              </select>
+            </div>
+            <div>
+              <label>曲率模式</label>
+              <select id="curvature_mode">
+                <option value="nonlinear" selected>nonlinear 非线性深匙孔曲率</option>
+                <option value="psd">psd 平滑谱曲率</option>
+                <option value="lsq">lsq 最小二乘</option>
+              </select>
+            </div>
+          </div>
+          <div class="row r2">
+            <div>
+              <label>Marangoni 模式</label>
+              <select id="marangoni_mode">
+                <option value="3d" selected>3D 切向梯度</option>
+                <option value="2d">2D 高度法向</option>
+              </select>
+            </div>
+            <div>
+              <label>反冲压施加方式</label>
+              <select id="recoil_mode">
+                <option value="gfm" selected>gfm 界面跳跃</option>
+                <option value="csf">csf 体积力</option>
+              </select>
+            </div>
+          </div>
+          <div class="row r2">
+            <div><label><code>mushy_C</code></label><input id="mushy_C" type="text" value="1e9"></div>
+            <div><label><code>void_phi_thr</code></label><input id="void_phi_thr" type="number" min="0.01" max="0.5" step="0.01" value="0.05"></div>
+          </div>
+          <div class="row r2">
+            <div><label>羽流衰减 <code>plume_atten</code> [1/m]</label><input id="plume_atten" type="number" min="0" step="100" value="0"></div>
+            <div><label>蒸汽冷凝 <code>tau</code> [μs]</label><input id="vapor_cond_tau_us" type="number" min="0" step="5" value="0"></div>
+          </div>
+          <div class="toggle-row"><span>隐式界面金属导热补正 <code>LPBF_VOID_INTERFACE_COND</code></span><input id="void_interface_cond" type="checkbox" checked></div>
+          <div class="toggle-row"><span>PLIC 高度曲率覆盖 <code>LPBF_VOID_HEIGHT_REFINE</code></span><input id="void_height_refine" type="checkbox" checked></div>
+          <div class="toggle-row"><span>微气泡冷凝与僵尸泡清除 <code>LPBF_VOID_BUBBLE_COND</code></span><input id="void_bubble_cond" type="checkbox" checked></div>
+          <div class="row r3">
+            <div><label><code>BCOND_PA</code> [Pa]</label><input id="void_bubble_cond_pa" type="number" min="0" step="101325" value="1013250"></div>
+            <div><label><code>MAX_CELLS</code></label><input id="void_bubble_cond_max_cells" type="number" min="1" step="1" value="20"></div>
+            <div><label><code>TAU_US</code> [μs]</label><input id="void_bubble_cond_tau_us" type="number" min="0.1" step="0.5" value="1.0"></div>
+          </div>
+          <div class="row r3">
+            <div><label>辐射 <code>RAD_EPS</code></label><input id="rad_eps" type="number" min="0" max="1" step="0.05" value="0.4"></div>
+            <div><label>对流 <code>CONV_H</code></label><input id="conv_h" type="number" min="0" step="5" value="25"></div>
+            <div><label>环境 <code>T_SURR</code> [K]</label><input id="t_surr_K" type="number" min="200" step="10" value="300"></div>
+          </div>
+          <div class="toggle-row"><span>开放顶面压力 <code>LPBF_OPEN_TOP_P</code></span><input id="open_top" type="checkbox"></div>
+          <div class="toggle-row"><span>冻结固相表面 <code>freeze_solid_surface</code></span><input id="freeze_solid_surface" type="checkbox"></div>
+        </div>
+
+        <div class="blk">
+          <div class="sec">时间步与求解器</div>
+          <div class="row r3">
+            <div><label>目标时间 [μs]</label><input id="target_time_us" type="number" min="1" step="10" value="300"></div>
+            <div><label><code>dt_max</code> [ns]</label><input id="dt_max_ns" type="number" min="1" step="5" value="50"></div>
+            <div><label><code>dt_min</code> [ns]</label><input id="dt_min_ns" type="number" min="0.5" step="0.5" value="2"></div>
+          </div>
+          <div class="row r3">
+            <div><label><code>cfl_target</code></label><input id="cfl_target" type="number" min="0.05" max="0.5" step="0.05" value="0.25"></div>
+            <div><label><code>capillary_theta</code></label><input id="capillary_theta" type="number" min="0" max="1" step="0.05" value="0.25"></div>
+            <div><label><code>proj_rtol</code></label><input id="projection_rtol" type="text" value="1e-12"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel-foot">
+      <button class="btn ghost" id="btnCopyAll">复制 CLI 命令</button>
+      <button class="btn ghost" id="btnDownloadAll">下载 5 份 JSON</button>
+      <button class="btn accent full" id="btnSaveRepo">保存到仓库 cases/&lt;case_id&gt;/（本地服务模式）</button>
+    </div>
+  </aside>
+
+  <section class="stage">
+    <div class="val-bar">
+      <span class="badge ok" id="valBadge">契约检查 PASS</span>
+      <div class="val-list" id="valList"></div>
+    </div>
+
+    <div class="view-bar">
+      <div class="vtabs">
+        <button class="vtab on" data-vtab="beam">激光光斑分布</button>
+        <button class="vtab" data-vtab="domain">计算域与粉末床</button>
+        <button class="vtab" data-vtab="powderstudio">铺粉神器 PowderBedStudio</button>
+        <button class="vtab" data-vtab="json">JSON 与命令导出</button>
+      </div>
+      <div class="kpis" id="kpiStrip"></div>
+    </div>
+
+    <div class="stage-body">
+      <!-- Beam View -->
+      <div class="vpane on" id="vpane-beam">
+        <div class="card" style="margin-bottom:14px">
+          <h3>
+            3D 交互式光斑功率密度曲面 <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              <small id="beam3dHint">拖拽旋转 · 滚轮缩放 · 双击复位</small>
+              <button class="chip on" id="btn3dPolar" style="padding:3px 9px;font-size:11px">极坐标环网</button>
+              <button class="chip" id="btn3dIso" style="padding:3px 9px;font-size:11px">等轴测</button>
+              <button class="chip" id="btn3dTop" style="padding:3px 9px;font-size:11px">斜俯视</button>
+              <button class="chip" id="btn3dSide" style="padding:3px 9px;font-size:11px">侧剖面</button>
+              <button class="chip" id="btn3dSpin" style="padding:3px 9px;font-size:11px">自动旋转</button>
+            </span>
+          </h3>
+          <canvas id="beam3dCanvas" width="960" height="410" style="cursor:grab;background:linear-gradient(180deg,#faf9f6,#f2f0ea)"></canvas>
+        </div>
+        <div class="grid2">
+          <div class="card">
+            <h3>2D 光斑功率密度分布 <span id="beamMeta"></span></h3>
+            <canvas id="beamCanvas" width="460" height="460"></canvas>
+            <div class="cb-row"><span>0</span><div class="cb-grad"></div><span id="cbMax">I_max</span></div>
+          </div>
+          <div class="card">
+            <h3>1D 中心线强度剖面 I(x, 0) <span>单位: GW/m²</span></h3>
+            <canvas id="profileCanvas" width="460" height="320"></canvas>
+            <div id="beamSummary" style="margin-top:12px;font-size:12px;color:var(--ink2);line-height:1.7"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Domain View -->
+      <div class="vpane" id="vpane-domain">
+        <div class="grid2">
+          <div class="card">
+            <h3>X–Z 纵截面 <span id="xzSliceLabel">1:1 物理比例</span></h3>
+            <canvas id="xzCanvas" width="560" height="320"></canvas>
+            <div id="domainStats" style="margin-top:10px;font-size:12px;color:var(--ink2);line-height:1.7"></div>
+          </div>
+          <div class="card">
+            <h3>Y–Z 横截面 <span id="yzSliceLabel">1:1 物理比例</span></h3>
+            <canvas id="yzCanvas" width="460" height="320"></canvas>
+            <div style="margin-top:10px;font-size:11.5px;color:var(--ink3)">
+              深灰：金属基板 &nbsp;|&nbsp; 铜色：切面粉末球体 &nbsp;|&nbsp; 浅铜：投影球体 &nbsp;|&nbsp; 蓝虚线：激光轴线 &nbsp;|&nbsp; 红点线：Y=0 对称面
+            </div>
+          </div>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <h3>X–Y 俯视图（粉末床覆盖与激光起点） <span id="xyMeta">1:1 物理比例</span></h3>
+          <canvas id="xyCanvas" width="980" height="280"></canvas>
+        </div>
+      </div>
+
+      <!-- Embedded PowderBedStudio View -->
+      <div class="vpane" id="vpane-powderstudio" style="height:calc(100vh - 190px)">
+        <div class="card" style="height:100%;display:flex;flex-direction:column;gap:10px;padding:10px 12px">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <b style="font-size:12.5px">PowderBedStudio 粉末床生成器（已内嵌）</b>
+            <span id="psStatusText" style="font-size:11.5px;color:var(--ink3)">生成后点右侧按钮即可直接转为求解器 <code>powder_json</code> 并导入 IF 1</span>
+            <div class="grow"></div>
+            <button class="btn accent" style="padding:7px 14px;font-size:12px" id="btnImportLatestPowder">一键导入最新生成的粉末床 → IF 1</button>
+          </div>
+          <iframe id="powderFrame" src="about:blank" style="flex:1;width:100%;border:1px solid var(--hair);border-radius:9px;background:#fff"></iframe>
+        </div>
+      </div>
+
+      <!-- JSON View -->
+      <div class="vpane" id="vpane-json">
+        <div class="card">
+          <h3>四接口 JSON 实时导出 <button class="btn ghost" style="padding:4px 10px;font-size:11.5px" id="btnCopyCurJson">复制当前 JSON</button></h3>
+          <div class="json-tabs" id="jsonTabs">
+            <button class="jtab on" data-jtab="case">case.json</button>
+            <button class="jtab" data-jtab="geometry">geometry.json</button>
+            <button class="jtab" data-jtab="material">material.json</button>
+            <button class="jtab" data-jtab="laser">laser.json</button>
+            <button class="jtab" data-jtab="model">model.json</button>
+          </div>
+          <pre class="code" id="jsonPre"></pre>
+          <div class="cmd-box" id="cliBox"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const val = id => $(id).value;
+const num = id => parseFloat($(id).value);
+const chk = id => $(id).checked;
+
+const state = {
+  surface_mode: "bare_plate",
+  evap_model: "tc4_3comp",
+  optics_model: "temp_nk",
+  beam_type: "gaussian",
+  ring_mode: "gaussian",
+  curJsonTab: "case",
+  serverLive: false,
+  powderStudioUrl: null,
+  powderPreview: null,
+};
+
+const PRESETS = {
+  nist: {
+    case_id: "NIST_AMB2022_Ti64_Scan", surface_mode: "bare_plate",
+    nx: 160, ny: 56, nz: 80, dx_um: 3.0, n_metal: 64, T0_K: 300, bottom_T_K: 300, half_y: true,
+    mat_name: "Ti-6Al-4V (TC4)", mat_card: "data/tc4_lpbf_thermal_v1.json",
+    rho_liquid: 4405, rho_gas: 15.0, mu_liquid: 0.0045, sigma: 1.65, dgamma_dT: -0.00026, k_liquid_clamp: 34.02,
+    evap_model: "tc4_3comp", optics_model: "temp_nk", opt_t_solid: 3200, opt_t_hot: 4200, opt_n_temp: 3.5, opt_k_solid_temp: 5.2, opt_k_hot_temp: 3.0,
+    power_W: 196.2, speed_mm_s: 700, wavelength_nm: 1070, beam_tilt_deg: 7.0, beam_x0_um: 60, beam_y0_um: 0,
+    beam_type: "gaussian", g_r0_um: 61.25, g_ry_um: 61.25,
+    power_csv: "data/nist_amb2022/Scan_on_Bare_Metal_Calibrated_Absorption_Data.csv", scan_path_json: "",
+    laser_mode: "raytrace", ray_geometry: "plic", ray_sampling: "cell_aligned", ray_subcell: 12, max_bounces: 16, raytrace_ell_um: 2.0,
+    phase_mode: "single_phase_void", curvature_mode: "nonlinear", marangoni_mode: "3d", recoil_mode: "gfm", mushy_C: "1e9", void_phi_thr: 0.05,
+    plume_atten: 0, vapor_cond_tau_us: 0, void_interface_cond: true, void_height_refine: true, void_bubble_cond: true,
+    void_bubble_cond_pa: 1013250, void_bubble_cond_max_cells: 20, void_bubble_cond_tau_us: 1.0,
+    rad_eps: 0.0, conv_h: 0.0, t_surr_K: 300, open_top: false, freeze_solid_surface: false,
+    target_time_us: 300, dt_max_ns: 50, dt_min_ns: 2, cfl_target: 0.25, capillary_theta: 0.25, projection_rtol: "1e-12"
+  },
+  bayat: {
+    case_id: "BAYAT2019_TC4_P170_V500", surface_mode: "powder_bed",
+    powder_json: "data/bayat2019_benchmark/powder_bayat2019_p170_30um_4um_800us.json", powder_layer_um: 30,
+    nx: 160, ny: 36, nz: 118, dx_um: 4.0, n_metal: 100, T0_K: 300, bottom_T_K: 300, half_y: true,
+    mat_name: "Ti-6Al-4V (Bayat 2019 Table 1)", mat_card: "data/bayat2019_benchmark/bayat2019_tc4_table1_card.json",
+    rho_liquid: 4400, rho_gas: 1.6, mu_liquid: 0.005, sigma: 1.5, dgamma_dT: -0.00026, k_liquid_clamp: 33.0,
+    evap_model: "clausius", T_boil_K: 3315, L_vap: 9700000, M_mol: 0.042638,
+    optics_model: "constant_nk", opt_n: 4.9, opt_k: 5.0, opt_k_solid: 5.0,
+    power_W: 170, speed_mm_s: 500, wavelength_nm: 1080, beam_tilt_deg: 0.0, beam_x0_um: 100, beam_y0_um: 0,
+    beam_type: "gaussian", g_r0_um: 25, g_ry_um: 25,
+    power_csv: "", scan_path_json: "data/bayat2019_benchmark/scan_path_bayat2019_p170_4um_800us.json",
+    laser_mode: "raytrace", ray_geometry: "plic", ray_sampling: "cell_aligned", ray_subcell: 2, max_bounces: 16, raytrace_ell_um: 2.0,
+    phase_mode: "single_phase_void", curvature_mode: "nonlinear", marangoni_mode: "3d", recoil_mode: "gfm", mushy_C: "1e6", void_phi_thr: 0.05,
+    plume_atten: 0, vapor_cond_tau_us: 0, void_interface_cond: true, void_height_refine: true, void_bubble_cond: true,
+    void_bubble_cond_pa: 1013250, void_bubble_cond_max_cells: 20, void_bubble_cond_tau_us: 1.0,
+    rad_eps: 0.4, conv_h: 25, t_surr_K: 300, open_top: false, freeze_solid_surface: false,
+    target_time_us: 800, dt_max_ns: 80, dt_min_ns: 10, cfl_target: 0.30, capillary_theta: 0.25, projection_rtol: "1e-11"
+  },
+  flow3d: {
+    case_id: "FLOW3D_TC4_S3_P300_V1230", surface_mode: "powder_bed",
+    powder_json: "data/flow3d_s3_benchmark/powder_flow3d_s3.json", powder_layer_um: 34.8,
+    nx: 176, ny: 80, nz: 48, dx_um: 6.0, n_metal: 30, T0_K: 300, bottom_T_K: 300, half_y: false,
+    mat_name: "Ti-6Al-4V (FLOW-3D S3)", mat_card: "data/tc4_lpbf_thermal_v1.json",
+    rho_liquid: 4120, rho_gas: 1.6, mu_liquid: 0.00325, sigma: 1.533, dgamma_dT: -0.00026, k_liquid_clamp: 34.02,
+    evap_model: "clausius", T_boil_K: 3188, L_vap: 8845000, M_mol: 0.0459,
+    optics_model: "constant_nk", opt_n: 3.5, opt_k: 5.15, opt_k_solid: 5.15,
+    power_W: 300, speed_mm_s: 1230, wavelength_nm: 1064, beam_tilt_deg: 0.0, beam_x0_um: 128, beam_y0_um: 240,
+    beam_type: "gaussian", g_r0_um: 50, g_ry_um: 50,
+    power_csv: "", scan_path_json: "data/flow3d_s3_benchmark/scan_path_flow3d_s3.json",
+    laser_mode: "raytrace", ray_geometry: "iso_phi", ray_sampling: "fixed_grid", rays_per_axis: 24, max_bounces: 16, raytrace_ell_um: 2.0,
+    phase_mode: "two_phase", curvature_mode: "psd", marangoni_mode: "3d", recoil_mode: "csf", mushy_C: "1e9", void_phi_thr: 0.05,
+    plume_atten: 0, vapor_cond_tau_us: 0, void_interface_cond: false, void_height_refine: false, open_top: true, freeze_solid_surface: false,
+    target_time_us: 3800, dt_max_ns: 250, dt_min_ns: 20, cfl_target: 0.35, capillary_theta: 0.25, projection_rtol: "1e-11"
+  },
+  corering: {
+    case_id: "TC4_CORE_RING_P400_V1000", surface_mode: "bare_plate",
+    nx: 160, ny: 56, nz: 80, dx_um: 3.0, n_metal: 64, T0_K: 300, bottom_T_K: 300, half_y: true,
+    mat_name: "Ti-6Al-4V (TC4)", mat_card: "data/tc4_lpbf_thermal_v1.json",
+    rho_liquid: 4405, rho_gas: 15.0, mu_liquid: 0.0045, sigma: 1.65, dgamma_dT: -0.00026, k_liquid_clamp: 34.02,
+    evap_model: "tc4_3comp", optics_model: "temp_nk", opt_t_solid: 3200, opt_t_hot: 4200, opt_n_temp: 3.5, opt_k_solid_temp: 5.2, opt_k_hot_temp: 3.0,
+    power_W: 400, speed_mm_s: 1000, wavelength_nm: 1070, beam_tilt_deg: 0.0, beam_x0_um: 80, beam_y0_um: 0,
+    beam_type: "core_ring", cr_frac: 0.35, cr_core_r0_um: 20, cr_ring_r_um: 65, cr_ring_w_um: 16,
+    power_csv: "", scan_path_json: "",
+    laser_mode: "raytrace", ray_geometry: "plic", ray_sampling: "cell_aligned", ray_subcell: 8, max_bounces: 16, raytrace_ell_um: 2.0,
+    phase_mode: "single_phase_void", curvature_mode: "psd", marangoni_mode: "3d", recoil_mode: "gfm", mushy_C: "1e9", void_phi_thr: 0.05,
+    plume_atten: 0, vapor_cond_tau_us: 0, void_interface_cond: true, void_height_refine: false, open_top: false, freeze_solid_surface: false,
+    target_time_us: 300, dt_max_ns: 50, dt_min_ns: 2, cfl_target: 0.25, capillary_theta: 0.25, projection_rtol: "1e-12"
+  }
+};
+
+function setSeg(segId, value) {
+  document.querySelectorAll(`#${segId} button`).forEach(b => b.classList.toggle("on", b.dataset.val === value));
+}
+
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 2200);
+}
+
+function applyPreset(key) {
+  const p = PRESETS[key];
+  if (!p) return;
+  document.querySelectorAll("#presetBar .chip").forEach(c => c.classList.toggle("on", c.dataset.preset === key));
+  Object.entries(p).forEach(([k, v]) => {
+    if (k in state && ["surface_mode","evap_model","optics_model","beam_type","ring_mode"].includes(k)) {
+      state[k] = v;
+    } else {
+      const el = $(k);
+      if (!el) return;
+      if (el.type === "checkbox") el.checked = Boolean(v);
+      else el.value = v;
+    }
+  });
+  state.powderPreview = null;
+  syncVisibility();
+  updateAll();
+  if (state.surface_mode === "powder_bed" && state.serverLive) {
+    loadPowderFromServer(false);
+  }
+}
+
+function syncVisibility() {
+  setSeg("surfaceModeSeg", state.surface_mode);
+  $("powderBlock").style.display = state.surface_mode === "powder_bed" ? "" : "none";
+
+  setSeg("evapModelSeg", state.evap_model);
+  $("evapClausiusFields").style.display = state.evap_model === "clausius" ? "" : "none";
+  $("evapLockNote").style.display = state.evap_model === "tc4_3comp" ? "" : "none";
+
+  setSeg("opticsModelSeg", state.optics_model);
+  $("opticsConstFields").style.display = state.optics_model === "constant_nk" ? "" : "none";
+  $("opticsTempFields").style.display = state.optics_model === "temp_nk" ? "" : "none";
+  $("opticsDrudeFields").style.display = state.optics_model === "drude" ? "" : "none";
+
+  setSeg("beamTypeSeg", state.beam_type);
+  $("beamGaussian").style.display = state.beam_type === "gaussian" ? "" : "none";
+  $("beamTophat").style.display = state.beam_type === "tophat" ? "" : "none";
+  $("beamRing").style.display = state.beam_type === "ring" ? "" : "none";
+  $("beamCoreRing").style.display = state.beam_type === "core_ring" ? "" : "none";
+
+  setSeg("ringModeSeg", state.ring_mode);
+  $("ringGaussFields").style.display = state.ring_mode === "gaussian" ? "" : "none";
+  $("ringFlatFields").style.display = state.ring_mode === "flat" ? "" : "none";
+
+  const align = val("ray_sampling") === "cell_aligned";
+  $("ray_subcell").disabled = !align;
+  $("rays_per_axis").disabled = align;
+  $("beam_y0_um").disabled = chk("half_y");
+  if (chk("half_y")) $("beam_y0_um").value = 0;
+}
+
+function buildSpecs() {
+  const halfY = chk("half_y");
+  const geometry = {
+    schema: "lpbf.geometry.v1",
+    surface_mode: state.surface_mode,
+    grid: { nx: +val("nx"), ny: +val("ny"), nz: +val("nz"), dx_um: num("dx_um"), n_metal: +val("n_metal") },
+    symmetry: { half_y: halfY },
+    thermal_bc: { T0_K: num("T0_K"), bottom_T_K: num("bottom_T_K") },
+  };
+  if (state.surface_mode === "powder_bed") {
+    geometry.powder = { powder_json: val("powder_json").trim(), nominal_layer_um: num("powder_layer_um") };
+  }
+
+  const evap = state.evap_model === "tc4_3comp"
+    ? { model: "tc4_3comp", T_boil_1atm_K_locked: 3324.0, note: "Derived strictly from NIST-JANAF/NASA-CEA 3-comp table" }
+    : { model: "clausius", T_boil_K: num("T_boil_K"), L_vap_J_per_kg: num("L_vap"), M_mol_kg_per_mol: num("M_mol") };
+
+  let optics;
+  if (state.optics_model === "constant_nk") {
+    optics = { model: "constant_nk", n: num("opt_n"), k_liquid: num("opt_k"), k_solid: num("opt_k_solid") };
+  } else if (state.optics_model === "temp_nk") {
+    optics = {
+      model: "temp_nk", n_ref: num("opt_n_temp"),
+      T_solid_K: num("opt_t_solid"), T_hot_K: num("opt_t_hot"),
+      k_solid: num("opt_k_solid_temp"), k_hot: num("opt_k_hot_temp"),
+    };
+  } else {
+    optics = { model: "drude", source: "resistivity_table_in_thermal_card" };
+  }
+
+  const material = {
+    schema: "lpbf.material.v1",
+    name: val("mat_name"),
+    thermal_card: val("mat_card").trim(),
+    rho_liquid_kg_m3: num("rho_liquid"),
+    rho_gas_kg_m3: num("rho_gas"),
+    mu_liquid_Pa_s: num("mu_liquid"),
+    sigma_N_m: num("sigma"),
+    dgamma_dT_N_m_K: num("dgamma_dT"),
+    k_liquid_clamp_W_m_K: num("k_liquid_clamp"),
+    evaporation: evap,
+    optics,
+  };
+
+  let beam;
+  if (state.beam_type === "gaussian") {
+    beam = { type: "gaussian", r0_um: num("g_r0_um"), ry_um: num("g_ry_um") };
+  } else if (state.beam_type === "tophat") {
+    const ord = +val("th_order");
+    beam = { type: "tophat", r0_um: num("th_r0_um"), super_gaussian_order: ord === 0 ? null : ord };
+  } else if (state.beam_type === "ring") {
+    beam = state.ring_mode === "gaussian"
+      ? { type: "ring", mode: "gaussian", ring_radius_um: num("rg_radius_um"), ring_width_um: num("rg_width_um") }
+      : { type: "ring", mode: "flat", ring_inner_um: num("rf_inner_um"), ring_outer_um: num("rf_outer_um") };
+  } else {
+    beam = {
+      type: "core_ring",
+      core_fraction: num("cr_frac"),
+      core_r0_um: num("cr_core_r0_um"),
+      ring_radius_um: num("cr_ring_r_um"),
+      ring_width_um: num("cr_ring_w_um"),
+    };
+  }
+
+  const laser = {
+    schema: "lpbf.laser.v1",
+    power_W: num("power_W"),
+    speed_mm_s: num("speed_mm_s"),
+    wavelength_nm: num("wavelength_nm"),
+    beam_tilt_deg: num("beam_tilt_deg"),
+    start_xy_um: [num("beam_x0_um"), halfY ? 0.0 : num("beam_y0_um")],
+    beam,
+    power_csv: val("power_csv").trim() || null,
+    scan_path_json: val("scan_path_json").trim() || null,
+  };
+
+  const singleVoid = val("phase_mode") === "single_phase_void";
+  const model = {
+    schema: "lpbf.model.v1",
+    phase_mode: val("phase_mode"),
+    reflection: {
+      laser_mode: val("laser_mode"),
+      ray_geometry: val("ray_geometry"),
+      sampling: val("ray_sampling"),
+      ...(val("ray_sampling") === "cell_aligned"
+        ? { ray_subcell: +val("ray_subcell") }
+        : { rays_per_axis: +val("rays_per_axis") }),
+      max_bounces: +val("max_bounces"),
+      raytrace_ell_um: num("raytrace_ell_um"),
+    },
+    physics: {
+      curvature_mode: val("curvature_mode"),
+      marangoni_mode: val("marangoni_mode"),
+      recoil_mode: val("recoil_mode"),
+      mushy_C: Number(val("mushy_C")),
+      void_phi_thr: singleVoid ? num("void_phi_thr") : null,
+      void_interface_cond: singleVoid ? chk("void_interface_cond") : null,
+      void_height_refine: singleVoid ? chk("void_height_refine") : null,
+      void_bubble_cond: singleVoid ? chk("void_bubble_cond") : false,
+      void_bubble_cond_pa: singleVoid ? num("void_bubble_cond_pa") : 0,
+      void_bubble_cond_max_cells: singleVoid ? Math.round(num("void_bubble_cond_max_cells")) : 20,
+      void_bubble_cond_tau_us: singleVoid ? num("void_bubble_cond_tau_us") : 1.0,
+      rad_eps: num("rad_eps"),
+      conv_h: num("conv_h"),
+      T_surr_K: num("t_surr_K"),
+      plume_atten_m: num("plume_atten"),
+      vapor_cond_tau_us: num("vapor_cond_tau_us"),
+      open_top_p: chk("open_top"),
+      freeze_solid_surface: chk("freeze_solid_surface"),
+    },
+    numerics: {
+      target_time_us: num("target_time_us"),
+      dt_max_s: num("dt_max_ns") * 1e-9,
+      dt_min_s: num("dt_min_ns") * 1e-9,
+      cfl_target: num("cfl_target"),
+      capillary_theta: num("capillary_theta"),
+      projection_rtol: Number(val("projection_rtol")),
+    },
+  };
+
+  const caseSpec = {
+    schema: "lpbf.case.v1",
+    case_id: val("case_id").trim() || "custom_case",
+    refs: {
+      geometry: "geometry.json",
+      material: "material.json",
+      laser: "laser.json",
+      model: "model.json",
+    },
+  };
+  return { case: caseSpec, geometry, material, laser, model };
+}
+
+function validate(specs) {
+  const errs = [], warns = [];
+  const { geometry: g, material: m, laser: l, model: md } = specs;
+  const dx = g.grid.dx_um * 1e-6;
+  const dtCap = Math.sqrt((m.rho_liquid_kg_m3 + m.rho_gas_kg_m3) * dx ** 3 / (4 * Math.PI * Math.max(m.sigma_N_m, 1e-30)));
+
+  if (md.phase_mode === "single_phase_void") {
+    if (md.physics.plume_atten_m > 0) errs.push(["model", "单相 void 无气相场，禁止 plume_atten > 0"]);
+    if (md.physics.open_top_p) errs.push(["model", "单相 void 要求 open_top_p = false"]);
+    if (md.physics.vapor_cond_tau_us > 0) errs.push(["model", "单相 void 禁止启用蒸汽冷凝"]);
+    if (md.physics.void_height_refine) warns.push(["model", "已开启 height_refine（无平滑 3 点差分可能诱发毛细伪射流）"]);
+  }
+  if (md.reflection.ray_geometry === "iso_phi" && m.optics.model === "drude") {
+    errs.push(["mat", "2280832 (iso_phi) 不支持 Drude 电阻率光学模型"]);
+  }
+  if (g.surface_mode === "powder_bed" && !g.powder?.powder_json) {
+    errs.push(["geom", "粉末床模式必须填写 powder_json 路径"]);
+  }
+  if (g.surface_mode === "powder_bed" && md.physics.freeze_solid_surface) {
+    warns.push(["model", "粉末床开启 freeze_solid_surface 会定格空中粉末/飞溅"]);
+  }
+  if (l.beam.type !== "gaussian") {
+    errs.push(["laser", `当前 run_coupled_case.py 仅支持高斯/椭圆高斯光斑 (gaussian)，暂不支持 ${l.beam.type}`]);
+  }
+  if (l.beam.type === "ring" && l.beam.mode === "flat" && l.beam.ring_outer_um <= l.beam.ring_inner_um) {
+    errs.push(["laser", "平顶环外半径必须大于内半径"]);
+  }
+  if (l.beam.type === "core_ring" && !(l.beam.core_fraction > 0 && l.beam.core_fraction < 1)) {
+    errs.push(["laser", "点环光 core_fraction 必须在 (0, 1) 内"]);
+  }
+  if (md.numerics.dt_max_s > dtCap * 1.15) {
+    warns.push(["model", `dt_max (${(md.numerics.dt_max_s*1e9).toFixed(0)} ns) > Brackbill 上限 (${(dtCap*1e9).toFixed(0)} ns)`]);
+  }
+  const Lx = g.grid.nx * g.grid.dx_um;
+  if (l.start_xy_um[0] < 10 || l.start_xy_um[0] > Lx - 20) {
+    warns.push(["laser", `光斑起点 x0=${l.start_xy_um[0]} μm 过于靠近边界 [0, ${Lx.toFixed(0)}]`]);
+  }
+  if (g.grid.n_metal >= g.grid.nz - 4) {
+    errs.push(["geom", "n_metal 必须小于 nz - 4 以预留气相/自由面空间"]);
+  }
+  return { errs, warns, dtCap };
+}
+
+function buildSolverConfig(specs) {
+  const { case: c, geometry: g, material: m, laser: l } = specs;
+  const r0 = l.beam.r0_um ?? l.beam.core_r0_um ?? 40.0;
+  const ry = l.beam.ry_um ?? r0;
+  const cfg = {
+    case_id: c.case_id,
+    material_card: m.thermal_card,
+    power_W: l.power_W,
+    speed_mm_s: l.speed_mm_s,
+    r_surface_um: r0,
+    a_x_um: r0,
+    a_y_um: ry,
+    wavelength_nm: l.wavelength_nm,
+    beam_tilt_deg: l.beam_tilt_deg,
+    T0_K: g.thermal_bc.T0_K,
+    rho_liquid_kg_per_m3: m.rho_liquid_kg_m3,
+    rho_gas_kg_per_m3: m.rho_gas_kg_m3,
+    sigma_N_per_m: m.sigma_N_m,
+    dgamma_dT_N_per_m_K: m.dgamma_dT_N_m_K,
+    mu_Pa_s: m.mu_Pa_s,
+  };
+  if (m.evaporation.model === "clausius") {
+    cfg.T_boil_K = m.evaporation.T_boil_K;
+    cfg.L_vap_J_per_kg = m.evaporation.L_vap_J_per_kg;
+    cfg.M_mol_kg_per_mol = m.evaporation.M_mol_kg_per_mol;
+  }
+  if (m.optics.model === "constant_nk") {
+    cfg.n_refract = m.optics.n;
+    cfg.k_extinct = m.optics.k;
+    cfg.k_extinct_solid = m.optics.k_solid;
+  }
+  return cfg;
+}
+
+function buildCLI(specs) {
+  const { case: c, geometry: g, material: m, laser: l, model: md } = specs;
+  const singleVoid = md.phase_mode === "single_phase_void";
+  const safeId = (c.case_id || "custom_case").replace(/[^A-Za-z0-9_-]/g, "") || "custom_case";
+  const evapModel = m.evaporation.model === "clausius" ? "single" : m.evaporation.model;
+  const env = [
+    "export LPBF_GPU_RESIDENT=1",
+    `export LPBF_SINGLE_PHASE_VOID=${singleVoid ? 1 : 0}`,
+    "export LPBF_TWO_FLUID_ENTHALPY=1",
+    "export LPBF_VOF_WEYMOUTH_YUE=1",
+    "export LPBF_MOMENTUM_ADVECTION=1",
+    "export LPBF_SIGMA_OF_T=1",
+    "export LPBF_CAP_FL_GATE=1",
+    "export LPBF_EVAP_3D_CSF=1",
+    "export LPBF_RECOIL_NET=1",
+    "export LPBF_HYBRID_3D_CURV=1",
+    "export LPBF_T_MAX_K=6000.0",
+    singleVoid ? `export LPBF_VOID_BASELINE=${md.reflection.ray_geometry === "plic" ? "plic" : "2280832"}` : null,
+    singleVoid ? `export LPBF_VOID_PHI_THR=${md.physics.void_phi_thr}` : null,
+    singleVoid ? `export LPBF_VOID_INTERFACE_COND=${md.physics.void_interface_cond ? 1 : 0}` : null,
+    singleVoid ? `export LPBF_VOID_HEIGHT_REFINE=${md.physics.void_height_refine ? 1 : 0}` : null,
+    singleVoid ? `export LPBF_VOID_BUBBLE_COND=${md.physics.void_bubble_cond ? 1 : 0}` : null,
+    (singleVoid && md.physics.void_bubble_cond) ? `export LPBF_VOID_BUBBLE_COND_PA=${md.physics.void_bubble_cond_pa}` : null,
+    (singleVoid && md.physics.void_bubble_cond) ? `export LPBF_VOID_BUBBLE_COND_MAX_CELLS=${md.physics.void_bubble_cond_max_cells}` : null,
+    (singleVoid && md.physics.void_bubble_cond) ? "export LPBF_VOID_BUBBLE_COND_STRIDE=1" : null,
+    (singleVoid && md.physics.void_bubble_cond) ? "export LPBF_VOID_BUBBLE_COND_ZOMBIE=1" : null,
+    (singleVoid && md.physics.void_bubble_cond) ? `export LPBF_VOID_BUBBLE_COND_TAU_US=${md.physics.void_bubble_cond_tau_us}` : null,
+    `export LPBF_RAD_EPS=${md.physics.rad_eps}`,
+    `export LPBF_CONV_H=${md.physics.conv_h}`,
+    `export LPBF_T_SURR_K=${md.physics.T_surr_K}`,
+    `export LPBF_EVAP_MODEL=${evapModel}`,
+    `export LPBF_CELL_ALIGNED_RAYS=${md.reflection.sampling === "cell_aligned" ? 1 : 0}`,
+    md.reflection.sampling === "cell_aligned"
+      ? `export LPBF_RAY_SUBCELL=${md.reflection.ray_subcell}`
+      : null,
+    `export LPBF_CURVATURE_MODE=${md.physics.curvature_mode}`,
+    `export LPBF_MARANGONI_3D=${md.physics.marangoni_mode === "3d" ? 1 : 0}`,
+    md.physics.recoil_mode === "csf" ? "export LPBF_CSF_RECOIL_LIT=1" : null,
+    `export LPBF_OPEN_TOP_P=${md.physics.open_top_p ? 1 : 0}`,
+    `export LPBF_PLUME_ATTEN_M=${md.physics.plume_atten_m}`,
+    `export LPBF_MUSHY_C=${md.physics.mushy_C}`,
+    `export LPBF_K_LIQUID_CLAMP=${m.k_liquid_clamp_W_m_K}`,
+    `export LPBF_OPT_TEMP_DRUDE=${m.optics.model === "temp_nk" ? 1 : 0}`,
+    g.surface_mode === "powder_bed" ? "export LPBF_POWDER_FREEZE_MODE=1" : null,
+    g.surface_mode === "powder_bed" ? "export LPBF_NO_SUBSTRATE_REFILL=1" : null,
+    `export LPBF_FREEZE_SOLID_SURFACE=${md.physics.freeze_solid_surface ? 1 : 0}`,
+  ].filter(Boolean);
+
+  const args = [
+    "python3 -u run_coupled_case.py",
+    `  --config cases/${safeId}/solver_config.json`,
+    `  --card ${m.thermal_card}`,
+    "  --physics-from-config",
+    `  --nx ${g.grid.nx} --ny ${g.grid.ny} --nz ${g.grid.nz} --n-metal ${g.grid.n_metal} --dx-um ${g.grid.dx_um}`,
+    g.symmetry.half_y ? "  --half-y" : null,
+    g.surface_mode === "powder_bed" ? `  --powder-json ${g.powder.powder_json}` : null,
+    !md.physics.freeze_solid_surface ? "  --no-freeze-solid" : null,
+    md.physics.recoil_mode === "csf" ? "  --no-recoil-in-gfm" : null,
+    `  --laser-mode ${md.reflection.laser_mode} --raytrace-ell-um ${md.reflection.raytrace_ell_um} --max-bounces ${md.reflection.max_bounces}`,
+    md.reflection.sampling !== "cell_aligned" ? `  --rays-per-axis ${md.reflection.rays_per_axis}` : null,
+    `  --beam-tilt-deg ${l.beam_tilt_deg} --beam-x0-um ${l.start_xy_um[0]} --no-beam-clamp`,
+    l.power_csv ? `  --power-csv ${l.power_csv}` : null,
+    l.scan_path_json ? `  --scan-path-json ${l.scan_path_json}` : null,
+    m.optics.model === "constant_nk" ? `  --k-solid ${m.optics.k_solid}` : null,
+    `  --bottom-T ${g.thermal_bc.bottom_T_K}`,
+    `  --adaptive-dt --target-time-us ${md.numerics.target_time_us} --dt-min ${md.numerics.dt_min_s} --dt-max ${md.numerics.dt_max_s} --cfl-target ${md.numerics.cfl_target}`,
+    `  --capillary gfm --capillary-theta ${md.numerics.capillary_theta} --projection warp --precond mg --mg-precision fp64 --warp-precision fp64 --projection-rtol ${md.numerics.projection_rtol} --warp-fields --gpu-resident`,
+  ].filter(Boolean);
+
+  return env.join("\n") + "\n\n" + args.join(" \\\n");
+}
+
+// ---- Turbo-like colormap [0,1] -> [r,g,b] ----
+const TURBO_STOPS = [
+  [0.0,[48,18,59]],[0.12,[70,98,215]],[0.25,[54,170,249]],[0.38,[26,228,182]],
+  [0.5,[114,254,94]],[0.62,[200,239,52]],[0.75,[250,186,57]],[0.88,[246,107,25]],[1.0,[122,4,3]]
+];
+function turbo(t) {
+  t = Math.max(0, Math.min(1, t));
+  for (let i = 0; i < TURBO_STOPS.length - 1; i++) {
+    const [t0, c0] = TURBO_STOPS[i], [t1, c1] = TURBO_STOPS[i + 1];
+    if (t <= t1) {
+      const f = (t - t0) / (t1 - t0);
+      return [c0[0] + (c1[0] - c0[0]) * f, c0[1] + (c1[1] - c0[1]) * f, c0[2] + (c1[2] - c0[2]) * f];
+    }
+  }
+  return TURBO_STOPS[TURBO_STOPS.length - 1][1];
+}
+
+function beamRaw(x, y, b) {
+  const r = Math.hypot(x, y);
+  if (b.type === "gaussian") {
+    const rx = Math.max(1e-3, b.r0_um), ry = Math.max(1e-3, b.ry_um);
+    return (2 / (Math.PI * rx * ry)) * Math.exp(-2 * ((x / rx) ** 2 + (y / ry) ** 2));
+  }
+  if (b.type === "tophat") {
+    const r0 = Math.max(1e-3, b.r0_um);
+    if (!b.super_gaussian_order) return r <= r0 ? 1 / (Math.PI * r0 * r0) : 0;
+    return Math.exp(-2 * (r / r0) ** b.super_gaussian_order);
+  }
+  if (b.type === "ring") {
+    if (b.mode === "flat") {
+      return (r >= b.ring_inner_um && r <= b.ring_outer_um) ? 1 : 0;
+    }
+    const R = b.ring_radius_um, w = Math.max(0.5, b.ring_width_um);
+    return Math.exp(-2 * ((r - R) / w) ** 2);
+  }
+  // core_ring
+  const fc = Math.max(0.01, Math.min(0.99, b.core_fraction));
+  const rc = Math.max(0.5, b.core_r0_um);
+  const R = b.ring_radius_um, wr = Math.max(0.5, b.ring_width_um);
+  const gCore = (2 / (Math.PI * rc * rc)) * Math.exp(-2 * (r / rc) ** 2);
+  // 1D-normalised ring template scaled by exact numeric area in caller
+  const gRing = Math.exp(-2 * ((r - R) / wr) ** 2);
+  return { gCore, gRing, fc };
+}
+
+function drawBeam(specs) {
+  const b = specs.laser.beam, P = specs.laser.power_W;
+  let half = 110;
+  if (b.type === "gaussian") half = Math.max(b.r0_um, b.ry_um) * 2.1;
+  else if (b.type === "tophat") half = b.r0_um * 1.8;
+  else if (b.type === "ring") half = (b.mode === "flat" ? b.ring_outer_um : b.ring_radius_um + 2.3 * b.ring_width_um) * 1.25;
+  else half = (b.ring_radius_um + 2.3 * b.ring_width_um) * 1.25;
+  half = Math.max(30, half);
+
+  const N = 160;
+  const ds = (2 * half) / N;
+  const dA = ds * ds * 1e-12; // m^2
+  const field = new Float64Array(N * N);
+
+  if (b.type === "core_ring") {
+    let sCore = 0, sRing = 0;
+    const fc = new Float64Array(N * N), fr = new Float64Array(N * N);
+    for (let j = 0; j < N; j++) {
+      const y = -half + (j + 0.5) * ds;
+      for (let i = 0; i < N; i++) {
+        const x = -half + (i + 0.5) * ds;
+        const v = beamRaw(x, y, b);
+        fc[j * N + i] = v.gCore;
+        fr[j * N + i] = v.gRing;
+        sCore += v.gCore * dA;
+        sRing += v.gRing * dA;
+      }
+    }
+    const f = Math.max(0.01, Math.min(0.99, b.core_fraction));
+    for (let k = 0; k < N * N; k++) {
+      field[k] = (f * P / Math.max(sCore, 1e-30)) * fc[k] + ((1 - f) * P / Math.max(sRing, 1e-30)) * fr[k];
+    }
+  } else {
+    let sum = 0;
+    for (let j = 0; j < N; j++) {
+      const y = -half + (j + 0.5) * ds;
+      for (let i = 0; i < N; i++) {
+        const x = -half + (i + 0.5) * ds;
+        const v = beamRaw(x, y, b);
+        field[j * N + i] = v;
+        sum += v * dA;
+      }
+    }
+    const scale = P / Math.max(sum, 1e-30);
+    for (let k = 0; k < N * N; k++) field[k] *= scale;
+  }
+
+  let imax = 0, pInt = 0, r2Num = 0;
+  for (let j = 0; j < N; j++) {
+    const y = -half + (j + 0.5) * ds;
+    for (let i = 0; i < N; i++) {
+      const x = -half + (i + 0.5) * ds;
+      const v = field[j * N + i];
+      if (v > imax) imax = v;
+      pInt += v * dA;
+      r2Num += (x * x + y * y) * v * dA;
+    }
+  }
+  const d4s = 2 * Math.sqrt(2 * r2Num / Math.max(pInt, 1e-30));
+
+  // Draw 2D canvas
+  const cv = $("beamCanvas"), ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  const img = ctx.createImageData(N, N);
+  for (let k = 0; k < N * N; k++) {
+    const [r, g, bl] = turbo(field[k] / Math.max(imax, 1e-30));
+    img.data[k * 4] = r; img.data[k * 4 + 1] = g; img.data[k * 4 + 2] = bl; img.data[k * 4 + 3] = 255;
+  }
+  const off = document.createElement("canvas"); off.width = N; off.height = N;
+  off.getContext("2d").putImageData(img, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(off, 0, 0, W, H);
+  // crosshairs
+  ctx.strokeStyle = "rgba(255,255,255,.45)"; ctx.setLineDash([5, 5]); ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(W / 2, 0); ctx.lineTo(W / 2, H); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = "rgba(255,255,255,.88)"; ctx.font = "11px Consolas,monospace";
+  ctx.fillText(`±${half.toFixed(0)} μm`, 10, 18);
+
+  // Draw 1D profile I(x, 0)
+  const pv = $("profileCanvas"), pctx = pv.getContext("2d");
+  const PW = pv.width, PH = pv.height, padL = 46, padR = 16, padT = 18, padB = 34;
+  pctx.clearRect(0, 0, PW, PH);
+  pctx.fillStyle = "#faf9f6"; pctx.fillRect(0, 0, PW, PH);
+  pctx.strokeStyle = "#e6e2da"; pctx.lineWidth = 1;
+  for (let t = 0; t <= 4; t++) {
+    const yy = padT + (PH - padT - padB) * (t / 4);
+    pctx.beginPath(); pctx.moveTo(padL, yy); pctx.lineTo(PW - padR, yy); pctx.stroke();
+    pctx.fillStyle = "#8b919a"; pctx.font = "10.5px Consolas,monospace";
+    pctx.fillText(((1 - t / 4) * imax / 1e9).toFixed(1), 6, yy + 3);
+  }
+  const midJ = Math.floor(N / 2);
+  pctx.beginPath();
+  for (let i = 0; i < N; i++) {
+    const x = padL + (i / (N - 1)) * (PW - padL - padR);
+    const y = padT + (1 - field[midJ * N + i] / Math.max(imax, 1e-30)) * (PH - padT - padB);
+    i === 0 ? pctx.moveTo(x, y) : pctx.lineTo(x, y);
+  }
+  pctx.strokeStyle = "#1f3b63"; pctx.lineWidth = 2.4; pctx.stroke();
+  pctx.lineTo(PW - padR, PH - padB); pctx.lineTo(padL, PH - padB); pctx.closePath();
+  pctx.fillStyle = "rgba(31,59,99,.12)"; pctx.fill();
+  pctx.fillStyle = "#4c535d"; pctx.font = "11px Consolas,monospace";
+  pctx.fillText(`-${half.toFixed(0)}`, padL - 6, PH - 12);
+  pctx.fillText("0 μm", (PW + padL - padR) / 2 - 14, PH - 12);
+  pctx.fillText(`+${half.toFixed(0)}`, PW - padR - 26, PH - 12);
+
+  $("cbMax").textContent = `${(imax / 1e9).toFixed(2)} GW/m²`;
+  $("beamMeta").textContent = `类型: ${b.type} · 域 ±${half.toFixed(0)} μm`;
+  const LED = P / Math.max(specs.laser.speed_mm_s * 1e-3, 1e-6);
+  $("beamSummary").innerHTML =
+    `峰值功率密度 <b>${(imax / 1e9).toFixed(2)} GW/m²</b> &nbsp;|&nbsp; 等效光斑直径 D4σ ≈ <b>${d4s.toFixed(1)} μm</b><br>` +
+    `线能量密度 P/V = <b>${LED.toFixed(1)} J/m</b> &nbsp;|&nbsp; 积分功率核验: <b>${pInt.toFixed(2)} / ${P.toFixed(2)} W</b>`;
+
+  // Cache 3D surface grid (48x48 downsampled from N=160) and render interactive 3D plot
+  const M = 46;
+  const grid = new Float64Array((M + 1) * (M + 1));
+  for (let j = 0; j <= M; j++) {
+    const sy = Math.min(N - 1, Math.round((j / M) * (N - 1)));
+    for (let i = 0; i <= M; i++) {
+      const sx = Math.min(N - 1, Math.round((i / M) * (N - 1)));
+      grid[j * (M + 1) + i] = field[sy * N + sx] / Math.max(imax, 1e-30);
+    }
+  }
+  beam3d.M = M;
+  beam3d.grid = grid;
+  beam3d.half = half;
+  beam3d.imaxGW = imax / 1e9;
+  beam3d.type = b.type;
+
+  // Build concentric polar-ring mesh (smooth circular ridges for Gaussian / Top-Hat / Ring / Core-Ring)
+  const NR = 38, NT = 72;
+  const pGrid = new Float64Array((NR + 1) * (NT + 1));
+  const pRaw = new Float64Array((NR + 1) * (NT + 1));
+  let pCoreSum = 0, pRingSum = 0, pTotSum = 0;
+  const cArr = b.type === "core_ring" ? new Float64Array((NR + 1) * (NT + 1)) : null;
+  const rArr = b.type === "core_ring" ? new Float64Array((NR + 1) * (NT + 1)) : null;
+  const drUm = half / NR, dth = (2 * Math.PI) / NT;
+  for (let ir = 0; ir <= NR; ir++) {
+    const rad = (ir / NR) * half;
+    const areaW = (ir === 0 ? 0.5 : rad) * drUm * dth * 1e-12;
+    for (let it = 0; it <= NT; it++) {
+      const th = (it / NT) * 2 * Math.PI;
+      const x = rad * Math.cos(th), y = rad * Math.sin(th);
+      const idx = ir * (NT + 1) + it;
+      if (b.type === "core_ring") {
+        const v = beamRaw(x, y, b);
+        cArr[idx] = v.gCore; rArr[idx] = v.gRing;
+        if (it < NT) { pCoreSum += v.gCore * areaW; pRingSum += v.gRing * areaW; }
+      } else {
+        const v = beamRaw(x, y, b);
+        pRaw[idx] = v;
+        if (it < NT) pTotSum += v * areaW;
+      }
+    }
+  }
+  let pMax = 1e-30;
+  if (b.type === "core_ring") {
+    const fc = Math.max(0.01, Math.min(0.99, b.core_fraction));
+    for (let k = 0; k < pRaw.length; k++) {
+      pRaw[k] = (fc * P / Math.max(pCoreSum, 1e-30)) * cArr[k] + ((1 - fc) * P / Math.max(pRingSum, 1e-30)) * rArr[k];
+      if (pRaw[k] > pMax) pMax = pRaw[k];
+    }
+  } else {
+    const sc = P / Math.max(pTotSum, 1e-30);
+    for (let k = 0; k < pRaw.length; k++) {
+      pRaw[k] *= sc;
+      if (pRaw[k] > pMax) pMax = pRaw[k];
+    }
+  }
+  // Use the higher peak so core spike reaches full 1.0 even on polar center r=0
+  const normMax = Math.max(imax, pMax);
+  for (let k = 0; k < pGrid.length; k++) pGrid[k] = pRaw[k] / normMax;
+  beam3d.NR = NR;
+  beam3d.NT = NT;
+  beam3d.pGrid = pGrid;
+  beam3d.pMaxGW = normMax / 1e9;
+  renderBeam3D();
+  return { imaxGW: imax / 1e9, d4s, LED };
+}
+
+// ---- Interactive 3D Beam Surface Renderer (pure HTML5 Canvas, zero deps) ----
+const beam3d = {
+  yaw: 0.68,
+  pitch: 0.52,
+  zoom: 1.0,
+  spin: false,
+  polar: true,
+  spinRaf: null,
+  M: 0,
+  grid: null,
+  NR: 0,
+  NT: 0,
+  pGrid: null,
+  pMaxGW: 1,
+  half: 100,
+  imaxGW: 1,
+  type: "gaussian",
+  dragging: false,
+  lastX: 0,
+  lastY: 0,
+};
+
+function renderBeam3D() {
+  const cv = $("beam3dCanvas");
+  if (!cv || !beam3d.grid) return;
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, "#fcfbf8");
+  grad.addColorStop(1, "#f0ede6");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  const cy = Math.cos(beam3d.yaw), sy = Math.sin(beam3d.yaw);
+  const cp = Math.cos(beam3d.pitch), sp = Math.sin(beam3d.pitch);
+  const scale = Math.min(W, H) * 0.42 * beam3d.zoom;
+  const cx = W * 0.5, cyOff = H * 0.60;
+  const zScale = 0.88;
+  const persp = 4.6;
+  const lx = 0.45, ly = -0.55, lz = 0.70;
+
+  function proj(x, y, z) {
+    const rx = x * cy - y * sy;
+    const ry = x * sy + y * cy;
+    const rz = z - 0.32;
+    const yy = ry * cp - rz * sp;
+    const zz = ry * sp + rz * cp;
+    const k = persp / (persp + yy * 0.55);
+    return [cx + rx * scale * k, cyOff - zz * scale * k, yy];
+  }
+
+  const usePolar = beam3d.polar && beam3d.pGrid;
+  const dispMax = usePolar ? beam3d.pMaxGW : beam3d.imaxGW;
+
+  // Draw base floor grid
+  ctx.strokeStyle = "rgba(120,126,138,0.22)";
+  ctx.lineWidth = 1;
+  if (usePolar) {
+    // Concentric polar base circles + 8 radial spokes
+    for (let ring = 1; ring <= 4; ring++) {
+      const rr = ring / 4;
+      ctx.beginPath();
+      for (let s = 0; s <= 72; s++) {
+        const a = (s / 72) * 2 * Math.PI;
+        const p = proj(rr * Math.cos(a), rr * Math.sin(a), 0);
+        s === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1]);
+      }
+      ctx.stroke();
+    }
+    for (let s = 0; s < 8; s++) {
+      const a = (s / 8) * 2 * Math.PI;
+      const pA = proj(0, 0, 0), pB = proj(1, 0, 0);
+      const p2 = proj(Math.cos(a), Math.sin(a), 0);
+      ctx.beginPath(); ctx.moveTo(pA[0], pA[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
+    }
+  } else {
+    for (let t = -4; t <= 4; t++) {
+      const u = t / 4;
+      let a = proj(u, -1, 0), b = proj(u, 1, 0);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      a = proj(-1, u, 0); b = proj(1, u, 0);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    }
+  }
+
+  // Vertical I-axis placed cleanly outside the outer rim
+  const axPos = usePolar ? [0, -1.06] : [-1, -1];
+  const p0 = proj(axPos[0], axPos[1], 0), p1 = proj(axPos[0], axPos[1], zScale);
+  ctx.strokeStyle = "rgba(31,59,99,0.55)"; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+  ctx.fillStyle = "#334155"; ctx.font = "11px Consolas,monospace";
+  ctx.fillText(`${dispMax.toFixed(1)} GW/m²`, p1[0] - 34, p1[1] - 8);
+  ctx.fillText("0", p0[0] - 12, p0[1] + 4);
+
+  const quads = [];
+  if (usePolar) {
+    const NR = beam3d.NR, NT = beam3d.NT, pg = beam3d.pGrid, st = NT + 1;
+    for (let ir = 0; ir < NR; ir++) {
+      const r0 = ir / NR, r1 = (ir + 1) / NR;
+      for (let it = 0; it < NT; it++) {
+        const th0 = (it / NT) * 2 * Math.PI, th1 = ((it + 1) / NT) * 2 * Math.PI;
+        const c0 = Math.cos(th0), s0 = Math.sin(th0), c1 = Math.cos(th1), s1 = Math.sin(th1);
+        const z00 = pg[ir * st + it] * zScale;
+        const z10 = pg[(ir + 1) * st + it] * zScale;
+        const z11 = pg[(ir + 1) * st + (it + 1)] * zScale;
+        const z01 = pg[ir * st + (it + 1)] * zScale;
+        const x00 = r0 * c0, y00 = r0 * s0;
+        const x10 = r1 * c0, y10 = r1 * s0;
+        const x11 = r1 * c1, y11 = r1 * s1;
+        const x01 = r0 * c1, y01 = r0 * s1;
+        const q00 = proj(x00, y00, z00);
+        const q10 = proj(x10, y10, z10);
+        const q11 = proj(x11, y11, z11);
+        const q01 = proj(x01, y01, z01);
+        const depth = (q00[2] + q10[2] + q11[2] + q01[2]) * 0.25;
+        const havg = (z00 + z10 + z11 + z01) * 0.25 / zScale;
+        // True 3D quad normal via cross product of diagonals
+        const ax = x11 - x00, ay = y11 - y00, az = z11 - z00;
+        const bx = x01 - x10, by = y01 - y10, bz = z01 - z10;
+        let nx = ay * bz - az * by;
+        let ny = az * bx - ax * bz;
+        let nz = ax * by - ay * bx;
+        if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+        const nlen = Math.hypot(nx, ny, nz) || 1;
+        const ndl = Math.max(0, (nx * lx + ny * ly + nz * lz) / nlen);
+        const shade = 0.72 + 0.36 * ndl;
+        quads.push({ q00, q10, q11, q01, depth, havg, shade, drawRing: true, radialEdge: (it % 3 === 0) });
+      }
+    }
+  } else {
+    const M = beam3d.M, g = beam3d.grid, stride = M + 1;
+    for (let j = 0; j < M; j++) {
+      const y0 = -1 + (2 * j) / M, y1 = -1 + (2 * (j + 1)) / M;
+      for (let i = 0; i < M; i++) {
+        const x0 = -1 + (2 * i) / M, x1 = -1 + (2 * (i + 1)) / M;
+        const z00 = g[j * stride + i] * zScale;
+        const z10 = g[j * stride + (i + 1)] * zScale;
+        const z11 = g[(j + 1) * stride + (i + 1)] * zScale;
+        const z01 = g[(j + 1) * stride + i] * zScale;
+        const q00 = proj(x0, y0, z00);
+        const q10 = proj(x1, y0, z10);
+        const q11 = proj(x1, y1, z11);
+        const q01 = proj(x0, y1, z01);
+        const depth = (q00[2] + q10[2] + q11[2] + q01[2]) * 0.25;
+        const havg = (z00 + z10 + z11 + z01) * 0.25 / zScale;
+        const dx = 2 / M;
+        const nx = -((z10 - z00) + (z11 - z01)) / (2 * dx);
+        const ny = -((z01 - z00) + (z11 - z10)) / (2 * dx);
+        const nlen = Math.hypot(nx, ny, 1.0);
+        const ndl = Math.max(0, (nx * lx + ny * ly + lz) / nlen);
+        const shade = 0.74 + 0.34 * ndl;
+        quads.push({ q00, q10, q11, q01, depth, havg, shade, drawRing: false, radialEdge: true });
+      }
+    }
+  }
+  quads.sort((a, b) => b.depth - a.depth);
+
+  for (let k = 0; k < quads.length; k++) {
+    const q = quads[k];
+    const [r, gr, bl] = turbo(q.havg);
+    const rr = Math.min(255, Math.round(r * q.shade));
+    const gg = Math.min(255, Math.round(gr * q.shade));
+    const bb = Math.min(255, Math.round(bl * q.shade));
+    ctx.fillStyle = `rgb(${rr},${gg},${bb})`;
+    ctx.beginPath();
+    ctx.moveTo(q.q00[0], q.q00[1]);
+    ctx.lineTo(q.q10[0], q.q10[1]);
+    ctx.lineTo(q.q11[0], q.q11[1]);
+    ctx.lineTo(q.q01[0], q.q01[1]);
+    ctx.closePath();
+    ctx.fill();
+    if (q.drawRing) {
+      // Emphasize concentric rings (q10 -> q11 outer ring arc) cleanly, soften radial spokes
+      ctx.strokeStyle = q.havg > 0.02 ? "rgba(25,28,34,0.20)" : "rgba(255,255,255,0.12)";
+      ctx.lineWidth = 0.75;
+      ctx.beginPath();
+      ctx.moveTo(q.q10[0], q.q10[1]);
+      ctx.lineTo(q.q11[0], q.q11[1]);
+      ctx.stroke();
+      if (q.radialEdge) {
+        ctx.strokeStyle = q.havg > 0.02 ? "rgba(25,28,34,0.08)" : "rgba(255,255,255,0.05)";
+        ctx.lineWidth = 0.45;
+        ctx.beginPath();
+        ctx.moveTo(q.q00[0], q.q00[1]);
+        ctx.lineTo(q.q10[0], q.q10[1]);
+        ctx.stroke();
+      }
+    } else {
+      ctx.strokeStyle = q.havg > 0.03 ? "rgba(25,28,34,0.14)" : "rgba(255,255,255,0.08)";
+      ctx.lineWidth = 0.6;
+      ctx.stroke();
+    }
+  }
+
+  // Axis labels placed cleanly outside the outer rim
+  const pxMax = proj(usePolar ? 1.16 : 1.14, usePolar ? 0 : -1, 0);
+  const pyMax = proj(usePolar ? 0 : -1, usePolar ? 1.16 : 1.14, 0);
+  ctx.fillStyle = "#1f3b63"; ctx.font = "600 11.5px Consolas,monospace";
+  ctx.fillText(`X (+${beam3d.half.toFixed(0)} μm)`, pxMax[0] - 28, pxMax[1] + 4);
+  ctx.fillText(`Y (+${beam3d.half.toFixed(0)} μm)`, pyMax[0] - 28, pyMax[1] + 4);
+  ctx.fillStyle = "#64748b"; ctx.font = "11px Consolas,monospace";
+  ctx.fillText(
+    `beam: ${beam3d.type} | mesh: ${usePolar ? `polar (${beam3d.NR}环×${beam3d.NT})` : "cartesian"} | yaw=${(beam3d.yaw*180/Math.PI).toFixed(0)}° pitch=${(beam3d.pitch*180/Math.PI).toFixed(0)}°`,
+    14, 22
+  );
+}
+
+(function wireBeam3D() {
+  const cv = $("beam3dCanvas");
+  if (!cv) return;
+  cv.addEventListener("pointerdown", e => {
+    beam3d.dragging = true; beam3d.lastX = e.clientX; beam3d.lastY = e.clientY;
+    cv.style.cursor = "grabbing"; cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener("pointermove", e => {
+    if (!beam3d.dragging) return;
+    const dx = e.clientX - beam3d.lastX, dy = e.clientY - beam3d.lastY;
+    beam3d.lastX = e.clientX; beam3d.lastY = e.clientY;
+    beam3d.yaw += dx * 0.008;
+    beam3d.pitch = Math.max(0.05, Math.min(1.50, beam3d.pitch + dy * 0.008));
+    renderBeam3D();
+  });
+  const endDrag = () => { beam3d.dragging = false; cv.style.cursor = "grab"; };
+  cv.addEventListener("pointerup", endDrag);
+  cv.addEventListener("pointercancel", endDrag);
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    beam3d.zoom = Math.max(0.55, Math.min(2.2, beam3d.zoom * (e.deltaY > 0 ? 0.92 : 1.08)));
+    renderBeam3D();
+  }, { passive: false });
+  cv.addEventListener("dblclick", () => {
+    beam3d.yaw = 0.68; beam3d.pitch = 0.52; beam3d.zoom = 1.0; renderBeam3D();
+  });
+  $("btn3dPolar").onclick = () => {
+    beam3d.polar = !beam3d.polar;
+    $("btn3dPolar").classList.toggle("on", beam3d.polar);
+    $("btn3dPolar").textContent = beam3d.polar ? "极坐标环网" : "直角方网";
+    renderBeam3D();
+  };
+  $("btn3dIso").onclick = () => { beam3d.yaw = 0.68; beam3d.pitch = 0.52; beam3d.zoom = 1.0; renderBeam3D(); };
+  $("btn3dTop").onclick = () => { beam3d.yaw = 0.0; beam3d.pitch = 1.28; beam3d.zoom = 1.05; renderBeam3D(); };
+  $("btn3dSide").onclick = () => { beam3d.yaw = 0.0; beam3d.pitch = 0.08; beam3d.zoom = 1.0; renderBeam3D(); };
+  $("btn3dSpin").onclick = () => {
+    beam3d.spin = !beam3d.spin;
+    $("btn3dSpin").classList.toggle("on", beam3d.spin);
+    if (beam3d.spin) {
+      const tick = () => {
+        if (!beam3d.spin) return;
+        if (!beam3d.dragging) { beam3d.yaw += 0.012; renderBeam3D(); }
+        beam3d.spinRaf = requestAnimationFrame(tick);
+      };
+      beam3d.spinRaf = requestAnimationFrame(tick);
+    } else if (beam3d.spinRaf) {
+      cancelAnimationFrame(beam3d.spinRaf);
+    }
+  };
+})();
+
+function drawDomain(specs, dtCap) {
+  const g = specs.geometry.grid, dx = g.dx_um;
+  const Lx = g.nx * dx, Ly = g.ny * dx, Lz = g.nz * dx, zSub = g.n_metal * dx;
+  const halfY = specs.geometry.symmetry.half_y;
+  const bx = specs.laser.start_xy_um[0];
+  const by = halfY ? 0 : specs.laser.start_xy_um[1];
+  const tiltRad = specs.laser.beam_tilt_deg * Math.PI / 180;
+  const isPow = specs.geometry.surface_mode === "powder_bed";
+  const lay = isPow ? specs.geometry.powder.nominal_layer_um : 0;
+  const pts = (isPow && state.powderPreview?.particles?.length) ? state.powderPreview.particles : [];
+  const ySlice = halfY ? 0 : by;
+  const xSlice = bx;
+  const sliceHalfBand = Math.max(dx * 3, 24);
+  const fullLy = halfY ? 2 * Ly : Ly;
+
+  $("xzSliceLabel").textContent = `Y = ${ySlice.toFixed(0)} μm · 1:1 物理比例`;
+  $("yzSliceLabel").textContent = `X = ${xSlice.toFixed(0)} μm${halfY ? " · 对称镜像" : ""} · 1:1 物理比例`;
+
+  // X-Z canvas (1:1 aspect)
+  const xcv = $("xzCanvas"), xctx = xcv.getContext("2d");
+  xctx.clearRect(0, 0, xcv.width, xcv.height);
+  const pad = 34, sx = Math.min((xcv.width - 2 * pad) / Lx, (xcv.height - 2 * pad) / Lz);
+  const ox = (xcv.width - Lx * sx) / 2, oy = (xcv.height - Lz * sx) / 2;
+  const toX = x => ox + x * sx, toZ = z => oy + (Lz - z) * sx;
+  xctx.fillStyle = "#eef3f9"; xctx.fillRect(ox, oy, Lx * sx, Lz * sx);
+  xctx.fillStyle = "#566070"; xctx.fillRect(ox, toZ(zSub), Lx * sx, zSub * sx);
+  let xzInSlice = 0;
+  if (isPow) {
+    if (pts.length) {
+      // Background projection (soft translucent copper) so powder bed is always visible
+      xctx.fillStyle = "rgba(184,130,60,0.20)";
+      for (const p of pts) {
+        if (Math.abs(p.y - ySlice) > sliceHalfBand) {
+          xctx.beginPath(); xctx.arc(toX(p.x), toZ(p.z), Math.max(1.0, p.r * sx), 0, Math.PI * 2); xctx.fill();
+        }
+      }
+      // Foreground slice spheres with crisp rim
+      for (const p of pts) {
+        if (Math.abs(p.y - ySlice) <= sliceHalfBand) {
+          xzInSlice++;
+          xctx.beginPath(); xctx.arc(toX(p.x), toZ(p.z), Math.max(1.5, p.r * sx), 0, Math.PI * 2);
+          xctx.fillStyle = "#c98632"; xctx.fill();
+          xctx.strokeStyle = "#6e4312"; xctx.lineWidth = 0.7; xctx.stroke();
+        }
+      }
+    } else {
+      xctx.fillStyle = "rgba(184,130,60,.45)";
+      xctx.fillRect(ox, toZ(zSub + lay), Lx * sx, lay * sx);
+    }
+  }
+  const zTop = Lz, dzRay = zTop - zSub, xTop = bx - dzRay * Math.tan(tiltRad);
+  xctx.strokeStyle = "#1f6feb"; xctx.lineWidth = 2; xctx.setLineDash([5, 4]);
+  xctx.beginPath(); xctx.moveTo(toX(xTop), toZ(zTop)); xctx.lineTo(toX(bx), toZ(zSub)); xctx.stroke();
+  xctx.setLineDash([]);
+  xctx.strokeStyle = "#2b323d"; xctx.lineWidth = 1.2; xctx.strokeRect(ox, oy, Lx * sx, Lz * sx);
+  xctx.fillStyle = "#4c535d"; xctx.font = "11px Consolas,monospace";
+  xctx.fillText(`X: ${Lx.toFixed(0)} μm`, ox, oy + Lz * sx + 18);
+  xctx.fillText(`Z: ${Lz.toFixed(0)} μm (基板 ${zSub.toFixed(0)} μm)`, ox, oy - 8);
+  if (pts.length && xzInSlice === 0) {
+    xctx.fillStyle = "#a63333"; xctx.font = "11px sans-serif";
+    xctx.fillText(`⚠ Y=${ySlice.toFixed(0)} 切面无球体（可能 half_y 不匹配）`, ox + 8, oy + 18);
+  }
+
+  // Y-Z canvas (mirrored if half_y)
+  const ycv = $("yzCanvas"), yctx = ycv.getContext("2d");
+  yctx.clearRect(0, 0, ycv.width, ycv.height);
+  const sy = Math.min((ycv.width - 2 * pad) / fullLy, (ycv.height - 2 * pad) / Lz);
+  const ooy = (ycv.width - fullLy * sy) / 2, ozz = (ycv.height - Lz * sy) / 2;
+  const toY = y => ooy + (y + (halfY ? Ly : 0)) * sy, toZ2 = z => ozz + (Lz - z) * sy;
+  yctx.fillStyle = "#eef3f9"; yctx.fillRect(ooy, ozz, fullLy * sy, Lz * sy);
+  yctx.fillStyle = "#566070"; yctx.fillRect(ooy, toZ2(zSub), fullLy * sy, zSub * sy);
+  if (isPow) {
+    if (pts.length) {
+      yctx.fillStyle = "rgba(184,130,60,0.18)";
+      for (const p of pts) {
+        if (Math.abs(p.x - xSlice) > sliceHalfBand) {
+          yctx.beginPath(); yctx.arc(toY(p.y), toZ2(p.z), Math.max(1.0, p.r * sy), 0, Math.PI * 2); yctx.fill();
+          if (halfY) { yctx.beginPath(); yctx.arc(toY(-p.y), toZ2(p.z), Math.max(1.0, p.r * sy), 0, Math.PI * 2); yctx.fill(); }
+        }
+      }
+      for (const p of pts) {
+        if (Math.abs(p.x - xSlice) <= sliceHalfBand) {
+          const drawP = (yy) => {
+            yctx.beginPath(); yctx.arc(toY(yy), toZ2(p.z), Math.max(1.5, p.r * sy), 0, Math.PI * 2);
+            yctx.fillStyle = "#c98632"; yctx.fill();
+            yctx.strokeStyle = "#6e4312"; yctx.lineWidth = 0.7; yctx.stroke();
+          };
+          drawP(p.y);
+          if (halfY) drawP(-p.y);
+        }
+      }
+    } else {
+      yctx.fillStyle = "rgba(184,130,60,.45)";
+      yctx.fillRect(ooy, toZ2(zSub + lay), fullLy * sy, lay * sy);
+    }
+  }
+  if (halfY) {
+    yctx.strokeStyle = "#d1242f"; yctx.setLineDash([4, 4]); yctx.lineWidth = 1.4;
+    yctx.beginPath(); yctx.moveTo(toY(0), ozz); yctx.lineTo(toY(0), ozz + Lz * sy); yctx.stroke();
+    yctx.setLineDash([]);
+  }
+  yctx.strokeStyle = "#2b323d"; yctx.lineWidth = 1.2; yctx.strokeRect(ooy, ozz, fullLy * sy, Lz * sy);
+  yctx.fillStyle = "#4c535d"; yctx.font = "11px Consolas,monospace";
+  yctx.fillText(`Y (全宽): ${fullLy.toFixed(0)} μm`, ooy, ozz + Lz * sy + 18);
+
+  // X-Y top-down canvas (1:1 aspect)
+  const xycv = $("xyCanvas"), xyctx = xycv.getContext("2d");
+  xyctx.clearRect(0, 0, xycv.width, xycv.height);
+  const padXY = 28;
+  const sxy = Math.min((xycv.width - 2 * padXY) / Lx, (xycv.height - 2 * padXY) / fullLy);
+  const oxx = (xycv.width - Lx * sxy) / 2, oyy = (xycv.height - fullLy * sxy) / 2;
+  const tx = x => oxx + x * sxy, ty = y => oyy + (y + (halfY ? Ly : 0)) * sxy;
+  xyctx.fillStyle = "#e6eaef"; xyctx.fillRect(oxx, oyy, Lx * sxy, fullLy * sxy);
+  if (isPow && pts.length) {
+    for (const p of pts) {
+      const drawTop = (yy) => {
+        xyctx.beginPath(); xyctx.arc(tx(p.x), ty(yy), Math.max(1.2, p.r * sxy), 0, Math.PI * 2);
+        xyctx.fillStyle = "rgba(196,132,52,0.78)"; xyctx.fill();
+        xyctx.strokeStyle = "rgba(95,58,15,0.45)"; xyctx.lineWidth = 0.6; xyctx.stroke();
+      };
+      drawTop(p.y);
+      if (halfY) drawTop(-p.y);
+    }
+  }
+  if (halfY) {
+    xyctx.strokeStyle = "#d1242f"; xyctx.setLineDash([5, 4]); xyctx.lineWidth = 1.2;
+    xyctx.beginPath(); xyctx.moveTo(oxx, ty(0)); xyctx.lineTo(oxx + Lx * sxy, ty(0)); xyctx.stroke();
+    xyctx.setLineDash([]);
+  }
+  // laser start spot
+  xyctx.beginPath(); xyctx.arc(tx(bx), ty(by), Math.max(4, 22 * sxy), 0, Math.PI * 2);
+  xyctx.strokeStyle = "#1f6feb"; xyctx.lineWidth = 2; xyctx.stroke();
+  xyctx.fillStyle = "rgba(31,111,235,0.22)"; xyctx.fill();
+  xyctx.strokeStyle = "#2b323d"; xyctx.lineWidth = 1.2; xyctx.strokeRect(oxx, oyy, Lx * sxy, fullLy * sxy);
+  xyctx.fillStyle = "#4c535d"; xyctx.font = "11px Consolas,monospace";
+  xyctx.fillText(`X: 0 .. ${Lx.toFixed(0)} μm`, oxx, oyy + fullLy * sxy + 16);
+  xyctx.fillText(`Y: ${halfY ? `-${Ly.toFixed(0)} .. +${Ly.toFixed(0)}` : `0 .. ${Ly.toFixed(0)}`} μm`, oxx, oyy - 8);
+  $("xyMeta").textContent = pts.length
+    ? `真实粉末 ${state.powderPreview.total_particles} 颗 · X-Z切面命中 ${xzInSlice} 颗 · 蓝圈为激光起点 (${bx}, ${by}) μm`
+    : (isPow ? "点击左侧「加载真实球体预览」显示真实颗粒" : "裸板模式");
+
+  const nCells = g.nx * g.ny * g.nz;
+  const estGB = nCells * 650 / 1e9;
+  const bTxt = state.powderPreview?.bounds_um?.x_max != null
+    ? `<br>粉末包络: X [${state.powderPreview.bounds_um.x_min}..${state.powderPreview.bounds_um.x_max}], Y [${state.powderPreview.bounds_um.y_min}..${state.powderPreview.bounds_um.y_max}], Z [${state.powderPreview.bounds_um.z_bot}..${state.powderPreview.bounds_um.z_top}] μm`
+    : "";
+  $("domainStats").innerHTML =
+    `总网格: <b>${(nCells / 1e5).toFixed(2)} × 10⁵</b> (${g.nx}×${g.ny}×${g.nz}, dx=${dx} μm) &nbsp;|&nbsp; 估算显存 ≈ <b>${estGB.toFixed(2)} GB</b><br>` +
+    `物理域: <b>${Lx.toFixed(0)} × ${fullLy.toFixed(0)} × ${Lz.toFixed(0)} μm</b> &nbsp;|&nbsp; Brackbill 毛细步长上限 dt_cap = <b>${(dtCap * 1e9).toFixed(1)} ns</b>${bTxt}`;
+}
+
+function updateAll() {
+  const specs = buildSpecs();
+  const { errs, warns, dtCap } = validate(specs);
+
+  // Validation bar + tab error indicator
+  document.querySelectorAll(".if-tab").forEach(t => t.classList.remove("has-err"));
+  errs.forEach(([tab]) => document.querySelector(`.if-tab[data-tab="${tab}"]`)?.classList.add("has-err"));
+
+  const badge = $("valBadge");
+  if (errs.length) {
+    badge.className = "badge bad"; badge.textContent = `${errs.length} 项冲突阻止运行`;
+    $("btnSaveRepo").disabled = true;
+  } else if (warns.length) {
+    badge.className = "badge warn"; badge.textContent = `PASS · ${warns.length} 项提醒`;
+    $("btnSaveRepo").disabled = false;
+  } else {
+    badge.className = "badge ok"; badge.textContent = "契约检查 PASS";
+    $("btnSaveRepo").disabled = false;
+  }
+  const vl = $("valList");
+  vl.innerHTML = "";
+  errs.forEach(([, msg]) => vl.insertAdjacentHTML("beforeend", `<span class="val-item err">✖ ${msg}</span>`));
+  warns.forEach(([, msg]) => vl.insertAdjacentHTML("beforeend", `<span class="val-item warn">⚠ ${msg}</span>`));
+  if (!errs.length && !warns.length) vl.innerHTML = `<span class="val-item ok">所有四接口参数均无冲突、无静默覆盖</span>`;
+
+  const bm = drawBeam(specs);
+  drawDomain(specs, dtCap);
+
+  $("kpiStrip").innerHTML =
+    `<div class="kpi">I_max <b>${bm.imaxGW.toFixed(2)} GW/m²</b></div>` +
+    `<div class="kpi">D4σ <b>${bm.d4s.toFixed(1)} μm</b></div>` +
+    `<div class="kpi">P/V <b>${bm.LED.toFixed(0)} J/m</b></div>` +
+    `<div class="kpi">dt_cap <b>${(dtCap * 1e9).toFixed(0)} ns</b></div>`;
+
+  $("jsonPre").textContent = JSON.stringify(specs[state.curJsonTab], null, 2);
+  $("cliBox").textContent = buildCLI(specs);
+}
+
+// Wire events
+document.querySelectorAll("#presetBar .chip").forEach(b => b.onclick = () => applyPreset(b.dataset.preset));
+document.querySelectorAll(".if-tab").forEach(t => t.onclick = () => {
+  document.querySelectorAll(".if-tab").forEach(x => x.classList.remove("on"));
+  document.querySelectorAll(".pane").forEach(x => x.classList.remove("on"));
+  t.classList.add("on");
+  $("pane-" + t.dataset.tab).classList.add("on");
+});
+function switchViewTab(tab) {
+  document.querySelectorAll(".vtab").forEach(x => x.classList.toggle("on", x.dataset.vtab === tab));
+  document.querySelectorAll(".vpane").forEach(x => x.classList.toggle("on", x.id === "vpane-" + tab));
+  if (tab === "powderstudio" && state.powderStudioUrl) {
+    const fr = $("powderFrame");
+    if (fr.src === "about:blank" || !fr.src.startsWith(state.powderStudioUrl)) {
+      fr.src = state.powderStudioUrl;
+    }
+  }
+}
+document.querySelectorAll(".vtab").forEach(t => t.onclick = () => switchViewTab(t.dataset.vtab));
+$("btnOpenPowderStudio").onclick = () => {
+  if (!state.powderStudioUrl) {
+    toast("请通过 python tools/CaseStudio/case_studio.py 启动以使用内嵌铺粉神器");
+    return;
+  }
+  switchViewTab("powderstudio");
+};
+$("btnImportLatestPowder").onclick = async () => {
+  if (!state.serverLive) { toast("离线模式不支持自动导入"); return; }
+  const dx = num("dx_um") || 6.0;
+  const zSub = (num("n_metal") || 30) * dx;
+  const r = await fetch("/api/import_powder", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dx_um: dx, z_sub_um: zSub, half_y: chk("half_y"), name: val("case_id").trim() + "_powder" }),
+  });
+  const res = await r.json();
+  if (!res.ok) { toast(res.error || "导入失败"); return; }
+  state.surface_mode = "powder_bed";
+  $("powder_json").value = res.path;
+  const opt = document.createElement("option"); opt.value = res.path;
+  $("powderList").appendChild(opt);
+  syncVisibility();
+  await loadPowderFromServer(false);
+  switchViewTab("domain");
+  toast(`已导入 ${res.total_particles} 颗粉末 (${res.path})`);
+};
+document.querySelectorAll("#jsonTabs .jtab").forEach(t => t.onclick = () => {
+  state.curJsonTab = t.dataset.jtab;
+  document.querySelectorAll("#jsonTabs .jtab").forEach(x => x.classList.toggle("on", x === t));
+  updateAll();
+});
+
+for (const [segId, key] of [
+  ["surfaceModeSeg","surface_mode"],["evapModelSeg","evap_model"],
+  ["opticsModelSeg","optics_model"],["beamTypeSeg","beam_type"],["ringModeSeg","ring_mode"]
+]) {
+  document.querySelectorAll(`#${segId} button`).forEach(b => b.onclick = () => {
+    state[key] = b.dataset.val;
+    syncVisibility();
+    updateAll();
+  });
+}
+
+document.querySelectorAll("aside input, aside select").forEach(el => {
+  el.addEventListener("input", () => { syncVisibility(); updateAll(); });
+  el.addEventListener("change", () => { syncVisibility(); updateAll(); });
+});
+
+$("btnCopyCurJson").onclick = async () => {
+  await navigator.clipboard.writeText($("jsonPre").textContent);
+  toast(`已复制 ${state.curJsonTab}.json`);
+};
+$("btnCopyAll").onclick = async () => {
+  await navigator.clipboard.writeText($("cliBox").textContent);
+  toast("已复制运行命令与环境变量");
+};
+$("btnDownloadAll").onclick = () => {
+  const specs = buildSpecs();
+  const payload = { ...specs, solver_config: buildSolverConfig(specs) };
+  const names = {
+    case: "case.json", geometry: "geometry.json", material: "material.json",
+    laser: "laser.json", model: "model.json", solver_config: "solver_config.json",
+  };
+  Object.entries(names).forEach(([k, fn], idx) => {
+    setTimeout(() => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(payload[k], null, 2) + "\n"], { type: "application/json" }));
+      a.download = fn;
+      a.click();
+    }, idx * 180);
+  });
+  toast("已触发 6 份 JSON 下载（含 solver_config.json）");
+};
+$("btnSaveRepo").onclick = async () => {
+  if (!state.serverLive) {
+    toast("离线模式请点「下载 5 份 JSON」，或运行 case_studio.py");
+    return;
+  }
+  const specs = buildSpecs();
+  const files = {
+    "case.json": specs.case, "geometry.json": specs.geometry, "material.json": specs.material,
+    "laser.json": specs.laser, "model.json": specs.model,
+    "solver_config.json": buildSolverConfig(specs),
+    "run_cmd.sh": "#!/bin/bash\n" + buildCLI(specs) + "\n",
+  };
+  const r = await fetch("/api/save", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ case_id: specs.case.case_id, files }),
+  });
+  const res = await r.json();
+  toast(res.ok ? `已保存到 ${res.outdir}` : `保存失败: ${res.error}`);
+};
+async function loadPowderFromServer(showToast = true) {
+  if (!state.serverLive) {
+    if (showToast) toast("请通过 python tools/CaseStudio/case_studio.py 启动以预览真实粉末球体");
+    return;
+  }
+  const p = encodeURIComponent(val("powder_json").trim());
+  const r = await fetch(`/api/powder?path=${p}`);
+  const data = await r.json();
+  if (data.error) { if (showToast) toast(data.error); return; }
+  state.powderPreview = data;
+  if (data.domain_um?.dx) {
+    $("dx_um").value = data.domain_um.dx;
+    $("nx").value = Math.round(data.domain_um.Lx / data.domain_um.dx);
+    $("ny").value = Math.round(data.domain_um.Ly / data.domain_um.dx);
+    $("nz").value = Math.round(data.domain_um.Lz / data.domain_um.dx);
+    $("n_metal").value = Math.round(data.domain_um.z_sub / data.domain_um.dx);
+    if (typeof data.domain_um.half_y === "boolean") $("half_y").checked = data.domain_um.half_y;
+    if (!chk("half_y") && num("beam_y0_um") === 0) {
+      $("beam_y0_um").value = Math.round(data.domain_um.Ly / 2);
+    }
+  }
+  syncVisibility();
+  updateAll();
+  if (showToast) toast(`已加载 ${data.total_particles} 颗粉末球体`);
+}
+$("btnLoadPowder").onclick = () => loadPowderFromServer(true);
+
+async function probeServer() {
+  try {
+    const r = await fetch("/api/scan");
+    if (!r.ok) return;
+    const info = await r.json();
+    state.serverLive = true;
+    $("connDot").classList.add("live");
+    $("connText").textContent = "已连接本地仓库";
+    const fill = (id, arr) => { $(id).innerHTML = (arr || []).map(x => `<option value="${x}">`).join(""); };
+    fill("cardList", info.material_cards);
+    fill("powderList", info.powder_beds);
+    fill("csvList", info.waveforms);
+    fill("scanPathList", info.scan_paths);
+    if (info.powder_studio?.running && info.powder_studio?.url) {
+      state.powderStudioUrl = info.powder_studio.url;
+    } else if (info.powder_studio?.error) {
+      $("psStatusText").textContent = "铺粉神器未启动: " + info.powder_studio.error;
+    }
+  } catch (_) {}
+}
+
+applyPreset("nist");
+probeServer();
+</script>
+</body>
+</html>

@@ -1236,7 +1236,10 @@ class GPUResidentState:
                 if need_full_diag:
                     p_rec_lit_max = self._gpu_max_abs_1(p_rec_lit_cur_w, nc)
             else:
-                p_rec_gfm_w.zero_()
+                raise ValueError(
+                    "GPU-resident recoil with recoil_in_gfm=False requires LPBF_CSF_RECOIL_LIT=1 "
+                    "(otherwise recoil pressure would be silently dropped)"
+                )
         else:
             p_rec_gfm_w.zero_()
 
@@ -1723,7 +1726,12 @@ class GPUResidentState:
             "pressure_rel_residual": res,
             "viscous_rel_residual": self.proj.viscous_residual,
             "momentum_substeps": momentum_substeps,
-            "momentum_cfl": momentum_cfl / max(1, momentum_substeps),
+            "momentum_cfl": (
+                momentum_cfl / max(1, momentum_substeps)
+                if momentum_substeps > 0
+                else (umax_x / dx + umax_y / dy + umax_z / dz) * dt
+            ),
+            "momentum_cfl_unsplit": (umax_x / dx + umax_y / dy + umax_z / dz) * dt,
             "momentum_rate_s": umax_x / dx + umax_y / dy + umax_z / dz,
             "balance": ledger,
             "vof_courant_max": co_max,

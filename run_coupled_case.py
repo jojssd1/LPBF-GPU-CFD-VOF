@@ -353,6 +353,8 @@ def main() -> int:
     dx = dy = dz = float(args.dx_um) * 1e-6
     n_metal = (int(args.n_metal) if args.n_metal is not None
                else max(4, int(round(0.75 * nz))))
+    if not (1 <= n_metal < nz):
+        ap.error(f"--n-metal ({n_metal}) must satisfy 1 <= n_metal < nz ({nz})")
 
     mesh = build_uniform(nx, ny, nz, dx, dy, dz)
     centers = build_cell_centers(nx, ny, nz, dx, dy, dz)
@@ -452,9 +454,11 @@ def main() -> int:
         flow_kwargs["mushy_eps"] = float(os.environ["LPBF_MUSHY_EPS"])
     if os.environ.get("LPBF_MARANGONI_SCALE"):
         _mscale = float(os.environ["LPBF_MARANGONI_SCALE"])
-        flow_kwargs["dgamma_dT"] = float(flow_kwargs.get("dgamma_dT", CoupledLPBFConfig.dgamma_dT)) * _mscale
         if _mscale == 0.0:
+            # Disable Marangoni traction without zeroing dgamma_dT used by LPBF_SIGMA_OF_T
             flow_kwargs["enable_marangoni"] = False
+        else:
+            flow_kwargs["dgamma_dT"] = float(flow_kwargs.get("dgamma_dT", CoupledLPBFConfig.dgamma_dT)) * _mscale
     flow_cfg = CoupledLPBFConfig(**flow_kwargs)
 
     tilt_deg = (float(args.beam_tilt_deg) if args.beam_tilt_deg is not None
@@ -574,16 +578,25 @@ def main() -> int:
                     viscous_rtol=flow_cfg.viscous_rtol,
                     controls={k: os.getenv("LPBF_" + k) for k in (
                         "MU_OF_T", "RAY_SMOOTH_PASSES", "DRAG_GAS_HARMONIC", "MOMENTUM_ADVECTION",
-                        "TOP_SPATTER_OUTFLOW", "EVAP_MODEL", "PLUME_ATTEN_M", "OPT_TEMP_DRUDE",
-                        "HYBRID_3D_CURV", "MARANGONI_3D", "SIGMA_OF_T")})
+                        "TOP_SPATTER_OUTFLOW", "EVAP_MODEL", "EVAP_3D_CSF", "PLUME_ATTEN_M",
+                        "OPT_TEMP_DRUDE", "OPT_N", "OPT_K", "OPT_T_SOLID", "OPT_T_HOT",
+                        "HYBRID_3D_CURV", "CURVATURE_MODE", "MARANGONI_3D", "MARANGONI_SCALE",
+                        "SIGMA_OF_T", "CAP_FL_GATE", "RECOIL_NET", "CSF_RECOIL_LIT",
+                        "K_LIQUID_CLAMP", "T_MAX_K", "RAD_EPS", "CONV_H", "T_SURR_K",
+                        "POWDER_FREEZE_MODE", "NO_SUBSTRATE_REFILL", "FREEZE_SOLID_SURFACE",
+                        "VOID_INTERFACE_COND", "VOID_HEIGHT_REFINE",
+                        "VOID_BUBBLE_COND", "VOID_BUBBLE_COND_PA", "VOID_BUBBLE_COND_MAX_CELLS",
+                        "VOID_BUBBLE_COND_STRIDE", "VOID_BUBBLE_COND_ZOMBIE", "VOID_BUBBLE_COND_TAU_US",
+                        "DESPIKE_POWER")})
     if drude is not None:
         settings.update(optical_model="drude", wavelength_nm=wavelength_nm, drude=vars(drude))
     if single:
         requested = settings["controls"]["PLUME_ATTEN_M"]
         baseline = void_baseline()
+        height_ref = (not baseline) and (os.getenv("LPBF_VOID_HEIGHT_REFINE", "1").strip() != "0")
         settings.update(void_baseline="2280832" if baseline else "plic",
                         ray_geometry="iso_phi" if baseline else "plic",
-                        height_refinement=not baseline, warp_precision=args.warp_precision,
+                        height_refinement=height_ref, warp_precision=args.warp_precision,
                         max_bounces=args.max_bounces)
         settings.update(plume_model="off", requested_plume_atten_m=requested)
         settings["controls"]["PLUME_ATTEN_M"] = "0"
@@ -726,7 +739,10 @@ def main() -> int:
         max_vol_drift = max(max_vol_drift, v_drift)
         max_div = max(max_div, div_val)
         vof_cfl = diag["vof_courant_max"] / max(1, diag["vof_substeps"])
-        cfl_now = diag.get("momentum_cfl", diag["u_max_m_s"] * dt_step / dx)
+        if diag.get("momentum_substeps", 0) > 0:
+            cfl_now = diag.get("momentum_cfl", diag["u_max_m_s"] * dt_step / dx)
+        else:
+            cfl_now = diag.get("momentum_cfl_unsplit", diag["u_max_m_s"] * dt_step / dx)
         max_cfl = max(max_cfl, cfl_now)
         max_vof_cfl = max(max_vof_cfl, vof_cfl)
         eta_now = diag["laser"].get("effective_absorptivity", 0.0)

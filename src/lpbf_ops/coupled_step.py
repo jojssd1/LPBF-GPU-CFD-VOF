@@ -84,18 +84,22 @@ class TC4MaterialCard:
             self.T_sol = float(p["T_solidus"])
             self.T_liq = float(p["T_liquidus"])
             cp_tab = raw["tables"]["cp"]
-            self.T_nodes = np.asarray(cp_tab["T"], dtype=float)
+            t_unit = str(raw.get("temperature_unit", "K")).strip().lower()
+            t_offset = 273.15 if t_unit in ("degc", "c", "celsius") else 0.0
+            self.T_nodes = np.asarray(cp_tab["T"], dtype=float) + t_offset
             self.cp_nodes = np.asarray(cp_tab.get("v", cp_tab.get("values")), dtype=float)
             kxy_tab = raw["tables"]["k_xy"]
             kz_tab = raw["tables"]["k_z"]
             kxy = np.asarray(kxy_tab.get("v", kxy_tab.get("values")), dtype=float)
             kz = np.asarray(kz_tab.get("v", kz_tab.get("values")), dtype=float)
-            self.k_T_nodes = np.asarray(kxy_tab["T"], dtype=float)
+            self.k_T_nodes = np.asarray(kxy_tab["T"], dtype=float) + t_offset
             self.k_nodes = (2.0 * kxy + kz) / 3.0
+            if np.any(self.T_nodes <= 0.0) or np.any(self.k_T_nodes <= 0.0):
+                raise ValueError(f"Material card {card_path} contains non-positive Kelvin temperatures")
             mu_tab = (raw.get("tables", {}).get("mu_liquid")
                       or raw.get("flow_diagnostic_parameters", {}).get("tables", {}).get("mu_liquid"))
             if mu_tab is not None:
-                self.mu_T_nodes = np.asarray(mu_tab["T"], dtype=np.float64)
+                self.mu_T_nodes = np.asarray(mu_tab["T"], dtype=np.float64) + t_offset
                 self.mu_nodes = np.asarray(mu_tab.get("v", mu_tab.get("values")), dtype=np.float64)
             else:
                 self.mu_T_nodes = None
@@ -119,9 +123,11 @@ class TC4MaterialCard:
                 0.00151, 0.00131, 0.00115, 0.00098, 0.00079, 0.00066,
             ], dtype=np.float64)
 
-        # Build monotone volumetric enthalpy table H(T) [J/m^3] on a fine grid
+        # Build monotone volumetric enthalpy table H(T) [J/m^3] on a fine grid;
+        # never silently truncate cards tabulated above 4500 K.
         import os as _os_tmax
-        _t_max_k = float(_os_tmax.environ.get("LPBF_T_MAX_K", "4500.0"))
+        _env_tmax = float(_os_tmax.environ.get("LPBF_T_MAX_K", "4500.0"))
+        _t_max_k = max(_env_tmax, float(self.T_nodes[-1]), float(self.k_T_nodes[-1]))
         self._T_grid = np.linspace(293.15, _t_max_k, 2049)
         cp_grid = np.interp(self._T_grid, self.T_nodes, self.cp_nodes)
         dT = np.diff(self._T_grid)
@@ -291,12 +297,13 @@ def coupled_free_surface_step(
                 r0_m=laser_params.r0_m,
                 eta=flow_cfg.laser_eta,
                 d_p=flow_cfg.laser_d_p,
+                half_y=(flow_cfg.symmetry == (1, -1)),
             )
         else:
             power_cell, laser_info = trace_keyhole_rays(
                 phi3, dx, dy, dz, float(beam_xy[0]), float(beam_xy[1]), laser_params,
                 use_warp=flow_cfg.use_warp, warp_precision=flow_cfg.warp_precision,
-                liquid_fraction=fl3, temp=T,
+                liquid_fraction=fl3, temp=T3,
             )
     else:
         power_cell = np.zeros(shape, dtype=float)
@@ -446,7 +453,7 @@ def coupled_free_surface_step(
             f_rec = recoil_csf_faces(
                 mesh, T3, phi3.ravel(), flow_params, geom,
                 mag_smooth=1, liquid_fraction=fl3, liq_lo=0.50, factor=flow_cfg.recoil_factor,
-                normal_from=normal_mode, force_smooth=1
+                normal_from=normal_mode, force_smooth=1, **_rec_kw
             )
             recoil_max = float(max(np.abs(f_rec[a]).max() for a in range(3)))
             for a in range(3):

@@ -92,8 +92,25 @@ def _num(p, k, default):
 
 
 def generate(p: dict) -> dict:
-    outdir = Path(p.get("outdir") or default_outdir())
+    base_outdir = default_outdir().resolve()
+    raw_outdir = p.get("outdir")
+    if raw_outdir:
+        cand = Path(str(raw_outdir)).resolve()
+        try:
+            cand.relative_to(base_outdir)
+        except ValueError:
+            return {"ok": False, "error": f"非法 outdir：仅允许写入 {base_outdir} 及其子目录"}
+        outdir = cand
+    else:
+        outdir = base_outdir
     outdir.mkdir(parents=True, exist_ok=True)
+
+    raw_name = str(p.get("name") or "").strip()
+    if raw_name:
+        safe_name = Path(raw_name).name
+        if safe_name != raw_name or ".." in safe_name or not all(ch.isalnum() or ch in ("_", "-", ".") for ch in safe_name):
+            return {"ok": False, "error": "非法输出文件名：禁止包含路径分隔符或 '..'"}
+        p = dict(p, name=safe_name)
 
     mode = p.get("mode", "psd")          # psd | table | legacy
     argv = []
@@ -143,7 +160,7 @@ def generate(p: dict) -> dict:
             argv += ["--dmax", "%g" % _num(p, "dmax", 0)]
 
     packing = p.get("packing", "ballistic")
-    if packing == "dem":
+    if packing == "dem" and "--retarget" in argv:
         # a DEM pass is ~1 min; six retarget rounds would be ten minutes
         i = argv.index("--retarget")
         argv[i + 1] = str(min(int(argv[i + 1]), 1))

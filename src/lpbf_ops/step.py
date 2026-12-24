@@ -290,7 +290,7 @@ def marangoni_csf_faces(mesh: FaceMesh, temperature, phi, params: FlowParameters
 def recoil_csf_faces(mesh: FaceMesh, temperature, phi, params, geom: dict,
                      mag_smooth: int = 1, liquid_fraction=None, liq_lo: float = 0.90,
                      factor: float = 0.54, normal_from: str = "phi",
-                     force_smooth: int = 0):
+                     force_smooth: int = 0, **recoil_kw):
     """Normal recoil force density on the MAC faces [N/m^3].
 
         f = -p_recoil(T) * |grad(phi)| * n ,   n = grad(phi)/|grad(phi)|
@@ -341,7 +341,7 @@ def recoil_csf_faces(mesh: FaceMesh, temperature, phi, params, geom: dict,
             .transpose(1, 2, 0, 3).reshape(-1, 3)
     else:
         normal = gP / np.maximum(np.sqrt((gP * gP).sum(axis=1)), 1e-30)[:, None]
-    p = np.asarray(recoil_pressure(T3.ravel(), factor=factor), dtype=float)
+    p = np.asarray(recoil_pressure(T3.ravel(), factor=factor, **recoil_kw), dtype=float)
     # normal points INTO the liquid (phi rises from gas to liquid), so the vapour
     # pressure pushes the interface back into the liquid along +normal.
     force = p[:, None] * mag[:, None] * normal
