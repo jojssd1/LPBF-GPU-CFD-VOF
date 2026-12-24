@@ -551,15 +551,21 @@ def plic_flux_step(phi, vel_face, dt, dx, normals=None, alpha_method="fast",
     order = (0, 1, 2) if axis_order is None else tuple(int(a) for a in axis_order)
     c_ref = np.where(p > 0.5, 1.0, 0.0) if weymouth_yue else None
     fixed = None
+    mnrm_fixed = None
     if reuse_normals:
-        fixed, _ = _prepare_normals(p, normals, hx, hy, hz)
+        fixed, mnrm_fixed = _prepare_normals(p, normals, hx, hy, hz)
         fixed = fixed * 1.0
     fluxes = [None, None, None]
     for axis in order:
-        p, F = plic_flux_axis(p, vel_face[axis], dt, dx, axis,
-                              normals=fixed if fixed is not None else normals,
-                              alpha_method=alpha_method, use_warp=use_warp,
-                              warp_precision=warp_precision)
+        if fixed is not None:
+            cfl = _prepare_cfl(p, vel_face[axis], dt, axis, _width(dx, axis))
+            p, F = _sweep_prepared(p, cfl, fixed, mnrm_fixed, axis, alpha_method,
+                                   use_warp=use_warp, warp_precision=warp_precision)
+        else:
+            p, F = plic_flux_axis(p, vel_face[axis], dt, dx, axis,
+                                  normals=normals,
+                                  alpha_method=alpha_method, use_warp=use_warp,
+                                  warp_precision=warp_precision)
         if weymouth_yue:
             cfl = _prepare_cfl(p, vel_face[axis], dt, axis, _width(dx, axis))
             if axis == 0:

@@ -1006,7 +1006,18 @@ def _build_warp_kernels_for_precision(prec: str) -> dict[str, Any]:
                         tx = wp_face_distance(hit_pos[0], d[0], hit_i, dx)
                         ty = wp_face_distance(hit_pos[1], d[1], hit_j, dy)
                         tz = wp_face_distance(hit_pos[2], d[2], hit_k, dz)
-                        pos = hit_pos + (wp.min(tx, wp.min(ty, tz)) + ray_eps*h_min)*d
+                        if y_symmetry == 1 and hit_j == 0 and d[1] < ft(0.0) and ty <= tx and ty <= tz:
+                            # Reflect cleanly off the y=0 symmetry plane and exit cell (hit_i, 0, hit_k)
+                            # instead of folding back into the exact same cell for a duplicate hit.
+                            sym_pos = hit_pos + ty * d
+                            sym_pos = vt(sym_pos[0], ft(0.0), sym_pos[2])
+                            d = vt(d[0], -d[1], d[2])
+                            tx2 = wp_face_distance(sym_pos[0], d[0], hit_i, dx)
+                            ty2 = wp_face_distance(sym_pos[1], d[1], hit_j, dy)
+                            tz2 = wp_face_distance(sym_pos[2], d[2], hit_k, dz)
+                            pos = sym_pos + (wp.min(tx2, wp.min(ty2, tz2)) + ray_eps*h_min)*d
+                        else:
+                            pos = hit_pos + (wp.min(tx, wp.min(ty, tz)) + ray_eps*h_min)*d
                     else:
                         # Resume in gas beyond the first uninterrupted chord.
                         chord, exit_pos, exit_dir = wp_metal_segment(

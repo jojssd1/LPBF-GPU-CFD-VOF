@@ -485,58 +485,59 @@ if WARP_AVAILABLE:
                                       m_out: wp.array(dtype=wp.float64),
                                       hx: wp.float64, hy: wp.float64, hz: wp.float64,
                                       nx: int, ny: int, nz: int,
-                                      mirror_y: int, unit_cell: int):
-        """Canonical sign (flip if m.grad(phi) > 1e-6) + normalise, matching plic_flux."""
+                                      mirror_y: int, unit_cell: int, flip_sign: int):
+        """Canonical sign (only when flip_sign!=0 for caller-supplied normals) + normalise."""
         idx = wp.tid()
         if idx >= nx * ny * nz:
             return
-        i = idx / (ny * nz)
-        rem = idx - i * ny * nz
-        j = rem / nz
-        k = rem - j * nz
-
-        # np.gradient(phi, h, axis=a, edge_order=1)
-        gx = wp.float64(0.0)
-        if nx > 1:
-            if i == 0:
-                gx = (phi[idx + ny * nz] - phi[idx]) / hx
-            elif i == nx - 1:
-                gx = (phi[idx] - phi[idx - ny * nz]) / hx
-            else:
-                gx = (phi[idx + ny * nz] - phi[idx - ny * nz]) / (wp.float64(2.0) * hx)
-
-        gy = wp.float64(0.0)
-        if ny > 1:
-            if j == 0:
-                gy = (phi[idx + nz] - phi[idx]) / hy
-                if mirror_y != 0:
-                    # Cell-centred reflection: phi[-1] = phi[0].
-                    gy *= wp.float64(0.5)
-            elif j == ny - 1:
-                gy = (phi[idx] - phi[idx - nz]) / hy
-            else:
-                gy = (phi[idx + nz] - phi[idx - nz]) / (wp.float64(2.0) * hy)
-
-        gz = wp.float64(0.0)
-        if nz > 1:
-            if k == 0:
-                gz = (phi[idx + 1] - phi[idx]) / hz
-            elif k == nz - 1:
-                gz = (phi[idx] - phi[idx - 1]) / hz
-            else:
-                gz = (phi[idx + 1] - phi[idx - 1]) / (wp.float64(2.0) * hz)
-
         mx = m_in[idx * 3 + 0]
         my = m_in[idx * 3 + 1]
         mz = m_in[idx * 3 + 2]
 
-        gmag = wp.sqrt(gx * gx + gy * gy + gz * gz)
-        if gmag > wp.float64(1e-30):
-            dot = (mx * gx + my * gy + mz * gz) / gmag
-            if dot > wp.float64(1e-6):
-                mx = -mx
-                my = -my
-                mz = -mz
+        if flip_sign != 0:
+            i = idx / (ny * nz)
+            rem = idx - i * ny * nz
+            j = rem / nz
+            k = rem - j * nz
+
+            # np.gradient(phi, h, axis=a, edge_order=1)
+            gx = wp.float64(0.0)
+            if nx > 1:
+                if i == 0:
+                    gx = (phi[idx + ny * nz] - phi[idx]) / hx
+                elif i == nx - 1:
+                    gx = (phi[idx] - phi[idx - ny * nz]) / hx
+                else:
+                    gx = (phi[idx + ny * nz] - phi[idx - ny * nz]) / (wp.float64(2.0) * hx)
+
+            gy = wp.float64(0.0)
+            if ny > 1:
+                if j == 0:
+                    gy = (phi[idx + nz] - phi[idx]) / hy
+                    if mirror_y != 0:
+                        # Cell-centred reflection: phi[-1] = phi[0].
+                        gy *= wp.float64(0.5)
+                elif j == ny - 1:
+                    gy = (phi[idx] - phi[idx - nz]) / hy
+                else:
+                    gy = (phi[idx + nz] - phi[idx - nz]) / (wp.float64(2.0) * hy)
+
+            gz = wp.float64(0.0)
+            if nz > 1:
+                if k == 0:
+                    gz = (phi[idx + 1] - phi[idx]) / hz
+                elif k == nz - 1:
+                    gz = (phi[idx] - phi[idx - 1]) / hz
+                else:
+                    gz = (phi[idx + 1] - phi[idx - 1]) / (wp.float64(2.0) * hz)
+
+            gmag = wp.sqrt(gx * gx + gy * gy + gz * gz)
+            if gmag > wp.float64(1e-30):
+                dot = (mx * gx + my * gy + mz * gz) / gmag
+                if dot > wp.float64(1e-6):
+                    mx = -mx
+                    my = -my
+                    mz = -mz
 
         if unit_cell != 0:
             # Convert physical normal to the unit cube used by alpha and flux.
@@ -1248,11 +1249,13 @@ def plic_flux_step_warp(phi, vel_face, dt, dx, normals=None, alpha_method="fast"
                           int(nx), int(ny), int(nz), 0],
                   device=_DEV)
 
-    # Canonicalise & normalise fixed normals once (matching plic_flux_step)
+    # Canonicalise & normalise fixed normals once (matching plic_flux_step:
+    # only orient caller-supplied normals; WLS/Youngs normals are already oriented)
+    ext_flip = 1 if normals is not None else 0
     wp.launch(_plic_canonical_normal_kernel, dim=nc,
               inputs=[nrm_raw, pcur, nrm_fixed,
                       wp.float64(hx), wp.float64(hy), wp.float64(hz),
-                      int(nx), int(ny), int(nz), 0, 0],
+                      int(nx), int(ny), int(nz), 0, 0, ext_flip],
               device=_DEV)
 
     # 3-axis sweep: 100% GPU-resident, zero D2H/H2D or allocations inside loop
@@ -1265,7 +1268,7 @@ def plic_flux_step_warp(phi, vel_face, dt, dx, normals=None, alpha_method="fast"
         wp.launch(_plic_canonical_normal_kernel, dim=nc,
                   inputs=[nrm_fixed, pcur, nrm_now,
                           wp.float64(hx), wp.float64(hy), wp.float64(hz),
-                          int(nx), int(ny), int(nz), 0, 0],
+                          int(nx), int(ny), int(nz), 0, 0, ext_flip if reuse_normals else 0],
                   device=_DEV)
         wp.launch(_plic_alpha_flat_kernel, dim=nc,
                   inputs=[nrm_now, pcur, alpha_w, int(nc)],
@@ -1319,7 +1322,7 @@ def void_plic_planes(phi, nx, ny, nz, dx, dy, dz, mirror_y, threshold=None):
     grid = [wp.float64(dx), wp.float64(dy), wp.float64(dz), nx, ny, nz]
     wp.launch(_interface_normals_kernel, dim=nc, inputs=[phi, raw, *grid, 1], device=_DEV)
     wp.launch(_plic_canonical_normal_kernel, dim=nc,
-              inputs=[raw, phi, normal, *grid, int(mirror_y), 1], device=_DEV)
+              inputs=[raw, phi, normal, *grid, int(mirror_y), 1, 0], device=_DEV)
     wp.launch(_plic_alpha_flat_kernel, dim=nc, inputs=[normal, phi, alpha, nc], device=_DEV)
     if threshold is None:
         from .void_mode import void_threshold
@@ -1412,7 +1415,7 @@ def plic_flux_step_device(
         wp.launch(_plic_canonical_normal_kernel, dim=nc,
                   inputs=[nrm_raw, pcur, nrm_fixed,
                           wp.float64(hval[0]), wp.float64(hval[1]), wp.float64(hval[2]),
-                          int(nx), int(ny), int(nz), int(mirror_y), 0],
+                          int(nx), int(ny), int(nz), int(mirror_y), 0, 0],
                   device=_DEV)
 
     for step_idx, axis in enumerate(order):
@@ -1427,7 +1430,7 @@ def plic_flux_step_device(
             wp.launch(_plic_canonical_normal_kernel, dim=nc,
                       inputs=[nrm_fixed, pcur, nrm_now,
                               wp.float64(hval[0]), wp.float64(hval[1]), wp.float64(hval[2]),
-                              int(nx), int(ny), int(nz), int(mirror_y), int(void_threshold > 0.0)],
+                              int(nx), int(ny), int(nz), int(mirror_y), int(void_threshold > 0.0), 0],
                       device=_DEV)
             wp.launch(_plic_alpha_flat_kernel, dim=nc, inputs=[nrm_now, pcur, alpha_w, nc], device=_DEV)
             normal, alpha = nrm_now, alpha_w

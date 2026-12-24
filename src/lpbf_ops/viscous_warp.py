@@ -140,7 +140,7 @@ if WARP_AVAILABLE:
             skip_hi = int(0)
             if axis != 2 and sym_axis == 2 and sym_side > 0:
                 skip_hi = int(1)
-            if free_top == 1:
+            if free_top == 1 and axis != 2:
                 skip_hi = int(1)
             if skip_hi == 0:
                 d += vhz * mc * wz

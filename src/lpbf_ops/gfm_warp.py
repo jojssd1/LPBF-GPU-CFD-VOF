@@ -547,8 +547,7 @@ def gfm_project_warp_graph(mesh, u_face, dt, rho_face, jump, rtol: float = 1e-10
                       int(shape[0]), int(shape[1]), int(shape[2])], device=_DEV)
     wp.launch(_r_init_f32_kernel, dim=n, inputs=[fp.r, fp.b, fp.ap, int(n)], device=_DEV)
     wp.launch(_precond_f32_kernel, dim=n, inputs=[fp.r, fp.inv, fp.z, int(n)], device=_DEV)
-    wp.launch(_update_p_f32_kernel, dim=n, inputs=[fp.p, fp.z,
-              wp.from_numpy(np.asarray([1.0], dtype=np.float32), device=_DEV), int(n)], device=_DEV)
+    wp.copy(fp.p, fp.z, count=n)
     wp.launch(_zero_kernel, dim=1, inputs=[fp.rz], device=_DEV)
     wp.launch(_dot_f32_to_f64_kernel, dim=n, inputs=[fp.r, fp.z, fp.rz, int(n)], device=_DEV)
     t_h2d = time.perf_counter() - t1
@@ -808,7 +807,7 @@ def gfm_project_warp_graph64(mesh, u_face, dt, rho_face, jump, rtol: float = 1e-
                       int(shape[0]), int(shape[1]), int(shape[2])], device=_DEV)
     wp.launch(_r_init_f64_kernel, dim=n, inputs=[fp.r, fp.b, fp.ap, int(n)], device=_DEV)
     wp.launch(_precond_kernel, dim=n, inputs=[fp.r, fp.inv, fp.z, int(n)], device=_DEV)
-    wp.launch(_update_p_f64_kernel, dim=n, inputs=[fp.p, fp.z, fp.one, int(n)], device=_DEV)
+    wp.copy(fp.p, fp.z, count=n)
     wp.launch(_zero_kernel, dim=1, inputs=[fp.rz], device=_DEV)
     wp.launch(_dot_kernel, dim=n, inputs=[fp.r, fp.z, fp.rz, int(n)], device=_DEV)
     t_h2d = time.perf_counter() - t1
@@ -2229,10 +2228,17 @@ class _MGPCGProjector:
                       inputs=[lev0["cz"], self.outer_cz, int(lev0["ncz"])], device=_DEV)
             wp.launch(_copy_f64_to_f32_kernel, dim=lev0["n"],
                       inputs=[lev0["diag"], self.outer_diag, int(lev0["n"])], device=_DEV)
+        if self.fp32 and self.open_top_p:
+            lev0 = self.levels[0]
+            n_top0 = int(lev0["shape"][0] * lev0["shape"][1])
+            wp.launch(_copy_f64_to_f32_kernel, dim=n_top0,
+                      inputs=[lev0["ctop"], self.outer_ctop, n_top0], device=_DEV)
         k_cx = _mg_coarsen_cx_f32 if self.fp32 else _mg_coarsen_cx_f64
         k_cy = _mg_coarsen_cy_f32 if self.fp32 else _mg_coarsen_cy_f64
         k_cz = _mg_coarsen_cz_f32 if self.fp32 else _mg_coarsen_cz_f64
         k_dg = _mg_diag_f32_kernel if self.fp32 else _mg_diag_f64_kernel
+        k_ct = _mg_coarsen_ctop_f32 if self.fp32 else _mg_coarsen_ctop_f64
+        k_add_ct = _mg_add_ctop_f32_kernel if self.fp32 else _mg_add_ctop_f64_kernel
         for li in range(len(self.levels) - 1):
             fine = self.levels[li]
             coarse = self.levels[li + 1]
@@ -2252,6 +2258,11 @@ class _MGPCGProjector:
                 wp.launch(k_dg, dim=coarse["n"],
                           inputs=[coarse["cx"], coarse["cy"], coarse["cz"], coarse["diag"],
                                   int(cnx), int(cny), int(cnz)], device=_DEV)
+                if self.open_top_p:
+                    wp.launch(k_ct, dim=int(cnx * cny),
+                              inputs=[fine["ctop"], coarse["ctop"], int(fnx), int(fny)], device=_DEV)
+                    wp.launch(k_add_ct, dim=int(cnx * cny),
+                              inputs=[coarse["ctop"], coarse["diag"], int(cnx), int(cny), int(cnz)], device=_DEV)
 
     def assemble_and_setup_gpu(self, mesh, geom, u_arr, rho_arr, jump_arr, drag_arr, dt, p_init):
         """Full GPU face prep, gather RHS/diag, MG hierarchy build, and PCG init."""

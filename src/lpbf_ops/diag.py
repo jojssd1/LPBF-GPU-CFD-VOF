@@ -51,7 +51,7 @@ _EMPTY = dict(D_um=0.0, D_top_um=0.0, W_um=0.0, W_half_um=0.0,
               S_um=0.0, kmax_1m=0.0)
 
 
-def pool_diag(T3, phi3, dz, T_solidus=1878.15, dy=None, z_top=None):
+def pool_diag(T3, phi3, dz, T_solidus=1878.15, dy=None, z_top=None, half_y=True):
     """One step of the per-step diagnostics.  See the module docstring for the
     measurement conventions - every number returned here names its own ruler.
     """
@@ -59,19 +59,12 @@ def pool_diag(T3, phi3, dz, T_solidus=1878.15, dy=None, z_top=None):
     # T3 may carry more gas layers than phi3; the diagnostics live on the phi grid
     nzf = min(nzf, T3.shape[2])
     dy = float(dz) if dy is None else float(dy)
-    liq = T3[..., :nzf] > T_solidus
+    liq = (T3[..., :nzf] > T_solidus) & (phi3[..., :nzf] > 0.5)
     if not liq.any():
         return dict(_EMPTY)
     zc = (np.arange(nzf) + 0.5)*dz
 
-    # z indices where ANY (x, y) is liquid.
-    #
-    # The old code did  iz = np.where(liq.any(axis=2))[0]  and then
-    # iz = iz[iz < nzf].  liq.any(axis=2) reduces over z and leaves (nx, ny), so
-    # np.where(...)[0] is the list of x indices; filtering those by nzf (a z
-    # count) then kept nothing whenever the pool sat at x >= nzf columns - which
-    # is every production run, since the beam starts at x = 150 um = column 30
-    # while nzf = 28.  D_um therefore came out 0.0 on every run.
+    # z indices where ANY (x, y) is liquid metal.
     iz = np.where(liq.any(axis=(0, 1)))[0]
     iy = np.where(liq.any(axis=(0, 2)))[0]
 
@@ -79,12 +72,14 @@ def pool_diag(T3, phi3, dz, T_solidus=1878.15, dy=None, z_top=None):
     top = float(z_top) if z_top is not None else (float(zc[iz.max()]) if iz.size else 0.0)
     D_top = float(top - zc[iz.min()]) if iz.size else 0.0
 
-    # y: the thermal grid is a symmetry half-domain (y_symmetry=True), so the
-    # melted cells lie on one side only.  max|y| is the half width and the full
-    # width is twice that, which is what metrics.pool_envelope_um reports.
     yc = (np.arange(ny) + 0.5)*dy
-    y_half = float(np.abs(yc[iy]).max()) if iy.size else 0.0
-    W_full = 2.0*y_half
+    if half_y:
+        # Symmetry half-domain (y in [0, Ly]): max|y| is half width, full width = 2 * y_half.
+        y_half = float(np.abs(yc[iy]).max()) if iy.size else 0.0
+        W_full = 2.0 * y_half
+    else:
+        W_full = float(yc[iy.max()] - yc[iy.min()] + dy) if iy.size else 0.0
+        y_half = 0.5 * W_full
 
     H = surface_height(phi3, dz)
     ok = np.isfinite(H)

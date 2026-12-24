@@ -62,13 +62,11 @@ def component_operator(mesh: FaceMesh, axis: int, geom: dict, rho: float, mu: fl
 
     sym_axis, sym_side = (None, 0) if symmetry is None else (int(symmetry[0]), int(symmetry[1]))
     for j in range(3):
-        if j != axis and j == sym_axis:
-            if sym_side < 0:
-                continue
         coefficient = c[j] * (1.0 if j == axis else 2.0)
-        lo = [slice(None)] * 3
-        lo[j] = 0
-        diag[tuple(lo)] += coefficient
+        if not (j != axis and j == sym_axis and sym_side < 0):
+            lo = [slice(None)] * 3
+            lo[j] = 0
+            diag[tuple(lo)] += coefficient
         if sym_side > 0 and j == sym_axis and j != axis:
             continue
         if not (free_top and j == 2 and j != axis):

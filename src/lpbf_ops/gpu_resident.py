@@ -129,12 +129,20 @@ if WARP_AVAILABLE:
         beta_out: wp.array(dtype=wp.float64),
         mushy_C: wp.float64,
         mushy_eps: wp.float64,
+        single_void: int,
+        void_thr: wp.float64,
         n_cells: int,
     ):
         i = wp.tid()
         if i >= n_cells:
             return
-        efl = wp.clamp(fl_arr[i] + (wp.float64(1.0) - phi_arr[i]), wp.float64(0.0), wp.float64(1.0))
+        if single_void != 0:
+            if phi_arr[i] < void_thr:
+                beta_out[i] = wp.float64(0.0)
+                return
+            efl = wp.clamp(fl_arr[i], wp.float64(0.0), wp.float64(1.0))
+        else:
+            efl = wp.clamp(fl_arr[i] + (wp.float64(1.0) - phi_arr[i]), wp.float64(0.0), wp.float64(1.0))
         om = wp.float64(1.0) - efl
         beta_out[i] = mushy_C * (om * om) / (efl * efl * efl + mushy_eps)
 
@@ -1129,6 +1137,7 @@ class GPUResidentState:
                     bx=float(beam_xy[0]), by=float(beam_xy[1]),
                     power_w=laser_params.power_w, r0_m=laser_params.r0_m,
                     eta=cfg.laser_eta, d_p=cfg.laser_d_p,
+                    half_y=mirror_y,
                 )
                 q_arr = np.ascontiguousarray(p_cell, dtype=np.float64).ravel() / self.cell_vol
                 wp.copy(self.q_laser_vol, wp.from_numpy(q_arr, device="cpu"), count=nc)
@@ -1138,8 +1147,9 @@ class GPUResidentState:
                 if not single_void:
                     from .optical import read_temp_optics_config, compute_plume_gate
                     _topt = read_temp_optics_config()
+                    _pevap_full = getattr(self, "_last_evap_power_W", 0.0) * (2.0 if mirror_y else 1.0)
                     _pscale = compute_plume_gate(
-                        getattr(self, "_last_evap_power_W", 0.0),
+                        _pevap_full,
                         _topt["plume_pevap_lo"],
                         _topt["plume_pevap_hi"],
                     )
@@ -1244,7 +1254,8 @@ class GPUResidentState:
 
         wp.launch(
             _mushy_drag_cell_kernel, dim=nc,
-            inputs=[self.phi, self.fl, self.beta_cell, wp.float64(cfg.mushy_C), wp.float64(cfg.mushy_eps), nc],
+            inputs=[self.phi, self.fl, self.beta_cell, wp.float64(cfg.mushy_C),
+                    wp.float64(cfg.mushy_eps), single_void, wp.float64(void_thr), nc],
             device=_DEV,
         )
 
@@ -1297,9 +1308,15 @@ class GPUResidentState:
             device=_DEV,
         )
         if single_void:
-            layers = pin_layers if cfg.pin_solid_substrate else 0
-            if cfg.freeze_solid_surface:
-                layers = nz if powder_freeze else n_metal
+            # 3D cell-wise no-penetration on solid metal (phi>=void_thr, fl<0.5)
+            # never overwrites phi or refills keyholes, so powder_freeze blocks
+            # both substrate and cold powder even when column-freeze is off.
+            if powder_freeze:
+                layers = nz
+            elif cfg.freeze_solid_surface or cfg.pin_solid_substrate:
+                layers = n_metal
+            else:
+                layers = 0
             wp.launch(_block_solid_faces, dim=nf,
                       inputs=[self.phi, self.fl, self.mc["left"], self.mc["right"],
                               self.mc["blocked"], self.mc["u_f"], nz, layers, wp.float64(void_thr)],

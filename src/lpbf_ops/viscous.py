@@ -156,20 +156,22 @@ def mac_viscous_matrix(mesh: FaceMesh, axis: int, rho, mu, dt: float,
         # free-slip plane: the transverse ghost mirrors (+u) instead of (-u), so the
         # half-cell term disappears.  The normal component keeps its Dirichlet term
         # because the normal velocity on a symmetry plane is exactly zero.
-        if j != axis and j == sym_axis:
-            if sym_side < 0:
-                continue                                    # whole low side is free slip
-        lo = [slice(None)] * 3
-        lo[j] = 0
+        skip_lo = (j != axis and j == sym_axis and sym_side < 0)
         if mu_arr is None:
             coefficient = float(mu) * (volume / h[j]) / h[j]
             coefficient *= 1.0 if j == axis else 2.0
-            diag[ids[tuple(lo)].ravel()] += coefficient
+            if not skip_lo:
+                lo = [slice(None)] * 3
+                lo[j] = 0
+                diag[ids[tuple(lo)].ravel()] += coefficient
         else:
             mint = _interior(_face_average(mu_arr, axis, geom), axis)
-            coefficient = ((volume / h[j] ** 2) * mint[tuple(lo)]
-                           * (1.0 if j == axis else 2.0)).ravel()
-            diag[ids[tuple(lo)].ravel()] += coefficient
+            if not skip_lo:
+                lo = [slice(None)] * 3
+                lo[j] = 0
+                coefficient = ((volume / h[j] ** 2) * mint[tuple(lo)]
+                               * (1.0 if j == axis else 2.0)).ravel()
+                diag[ids[tuple(lo)].ravel()] += coefficient
         if sym_side > 0 and j == sym_axis and j != axis:
             continue                                        # high side is free slip
         if not (free_top and j == 2 and j != axis):

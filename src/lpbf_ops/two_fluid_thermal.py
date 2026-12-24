@@ -509,29 +509,59 @@ if WARP_AVAILABLE:
         sig_sb = wp.float64(5.670374419e-8)
         ts2 = T_surr*T_surr
         ts4 = ts2*ts2
-        lo = t_floor
-        hi = temp[q]
-        for it in range(36):
-            mid = (lo+hi)*wp.float64(0.5)
-            h1, h2 = _phase_enthalpies(mid, ref, inv_dT, H, nh, Cg, 1)
-            q_surf = zero
-            if mid > t_liq:
+        # Split strictly around the evaporative onset jump at T = t_liq so
+        # backward Euler never subcools below t_liq when radiation/convection is on.
+        hm_l, hg_l = _phase_enthalpies(t_liq, ref, inv_dT, H, nh, Cg, 1)
+        E_liq = metal*hm_l + gas*hg_l
+        q_rc_liq = zero
+        if has_rc and t_liq > T_surr:
+            tl2 = t_liq*t_liq
+            q_rc_liq = eps_rad*sig_sb*(tl2*tl2 - ts4) + h_conv*(t_liq - T_surr)
+        q_ev_liq = _interp_uniform_grid(t_liq, t0q, wp.float64(1.0), flux, nq)
+
+        if has_rc and (temp[q] <= t_liq or E_liq + factor*q_rc_liq >= energy[q]):
+            # Pure smooth radiation + convection regime: T_new in [t_floor, min(temp[q], t_liq)]
+            lo = t_floor
+            hi = wp.min(temp[q], t_liq)
+            for it in range(36):
+                mid = (lo+hi)*wp.float64(0.5)
+                h1, h2 = _phase_enthalpies(mid, ref, inv_dT, H, nh, Cg, 1)
+                q_surf = zero
+                if mid > T_surr:
+                    m2 = mid*mid
+                    q_surf = eps_rad*sig_sb*(m2*m2 - ts4) + h_conv*(mid - T_surr)
+                if metal*h1+gas*h2+factor*q_surf > energy[q]:
+                    hi = mid
+                else:
+                    lo = mid
+            q_final = zero
+            if hi > T_surr:
+                h2_f = hi*hi
+                q_final = eps_rad*sig_sb*(h2_f*h2_f - ts4) + h_conv*(hi - T_surr)
+            de = wp.min(available, factor*q_final)
+        elif E_liq + factor*(q_rc_liq + q_ev_liq) >= energy[q]:
+            # Exact implicit equilibrium sits at the jump T_new == t_liq
+            de = wp.min(available, wp.max(zero, energy[q] - E_liq))
+        else:
+            # Smooth evaporation + radiation + convection regime: T_new in (t_liq, temp[q]]
+            lo = t_liq
+            hi = temp[q]
+            for it in range(36):
+                mid = (lo+hi)*wp.float64(0.5)
+                h1, h2 = _phase_enthalpies(mid, ref, inv_dT, H, nh, Cg, 1)
                 q_surf = _interp_uniform_grid(mid, t0q, wp.float64(1.0), flux, nq)
-            if has_rc and mid > T_surr:
-                m2 = mid*mid
-                q_surf += eps_rad*sig_sb*(m2*m2 - ts4) + h_conv*(mid - T_surr)
-            sink = factor*q_surf
-            if metal*h1+gas*h2+sink > energy[q]:
-                hi = mid
-            else:
-                lo = mid
-        q_final = zero
-        if hi > t_liq:
+                if has_rc and mid > T_surr:
+                    m2 = mid*mid
+                    q_surf += eps_rad*sig_sb*(m2*m2 - ts4) + h_conv*(mid - T_surr)
+                if metal*h1+gas*h2+factor*q_surf > energy[q]:
+                    hi = mid
+                else:
+                    lo = mid
             q_final = _interp_uniform_grid(hi, t0q, wp.float64(1.0), flux, nq)
-        if has_rc and hi > T_surr:
-            h2_f = hi*hi
-            q_final += eps_rad*sig_sb*(h2_f*h2_f - ts4) + h_conv*(hi - T_surr)
-        de = wp.min(available, factor*q_final)
+            if has_rc and hi > T_surr:
+                h2_f = hi*hi
+                q_final += eps_rad*sig_sb*(h2_f*h2_f - ts4) + h_conv*(hi - T_surr)
+            de = wp.min(available, factor*q_final)
         loss[q] = de
         energy[q] -= de
 

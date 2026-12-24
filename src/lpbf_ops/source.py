@@ -225,23 +225,24 @@ def compute_beer_lambert_vof_source(
     r0_m: float,
     eta: float = 0.35,
     d_p: float = 8.0e-6,
+    half_y: bool = False,
 ) -> tuple[np.ndarray, dict]:
     """Volumetric Beer-Lambert laser source coupled to a dynamic VOF free surface.
 
     Energy attenuates exponentially with optical depth accumulated from the TOP
     cell downward: dtau = phi*dz/d_p.  Only liquid volume absorbs, so a pure-gas
     cell receives zero power and a gas bubble under a liquid cap is not heated.
-    Every liquid column is normalised to unit absorbed fraction.
 
     Parameters
     ----------
     phi : (nx, ny, nz) VOF volume fraction array
     dx, dy, dz : cell dimensions [m]
     bx, by : laser beam center coordinates [m]
-    power_w : incident laser power [W]
-    r0_m : 1/e^2 beam radius [m]
+    power_w : full-domain incident laser power [W]
+    r0_m : 1/e^2 beam radius [m] (lateral intensity ~ exp(-2 r^2 / r0^2))
     eta : effective absorptivity (default 0.35 for Ti-6Al-4V)
     d_p : optical/radiation penetration depth [m] (default 8.0 um)
+    half_y : True when y in [0, Ly] is a symmetry half-domain centered on y=0
 
     Returns
     -------
@@ -251,30 +252,29 @@ def compute_beer_lambert_vof_source(
     nx, ny, nz = phi.shape
     ex = np.arange(nx + 1, dtype=float) * dx
     ey = np.arange(ny + 1, dtype=float) * dy
-    ez = np.arange(nz + 1, dtype=float) * dz
 
-    sigma = r0_m / math.sqrt(2.0)
-    fx = 0.5 * (_erf_array((ex[1:] - bx) / (math.sqrt(2.0) * sigma)) - _erf_array((ex[:-1] - bx) / (math.sqrt(2.0) * sigma)))
-    fy = 0.5 * (_erf_array((ey[1:] - by) / (math.sqrt(2.0) * sigma)) - _erf_array((ey[:-1] - by) / (math.sqrt(2.0) * sigma)))
+    # exp(-2 r^2 / r0^2) has Gaussian std sigma = r0 / 2, so sqrt(2)*sigma = r0 / sqrt(2)
+    denom = r0_m / math.sqrt(2.0)
+    fx = 0.5 * (_erf_array((ex[1:] - bx) / denom) - _erf_array((ex[:-1] - bx) / denom))
+    fy = 0.5 * (_erf_array((ey[1:] - by) / denom) - _erf_array((ey[:-1] - by) / denom))
 
-    # Optical-thickness Beer-Lambert from the TOP cell downward.  Only liquid
-    # volume attenuates/absorbs: a pure-gas cell has dtau=0 and receives no
-    # power.  Each liquid column is normalised to unit absorbed fraction.
+    # Exact physical Beer-Lambert optical attenuation from the TOP cell downward.
+    # Optically thick columns naturally absorb 1 - exp(-tau_tot) -> 1.0, while
+    # stray optically thin micro-dust (phi ~ 1e-8) absorbs O(phi) instead of 100%.
     dtau = np.clip(phi, 0.0, 1.0) * dz / d_p
     tau_bot = np.cumsum(dtau[:, :, ::-1], axis=2)[:, :, ::-1]
     tau_top = tau_bot - dtau
-    w_raw = np.exp(-tau_top) - np.exp(-tau_bot)
-    col_sum = w_raw.sum(axis=2, keepdims=True)
-    w_k = np.where(col_sum > 1e-12, w_raw / np.maximum(col_sum, 1e-30), 0.0)
+    w_k = np.exp(-tau_top) - np.exp(-tau_bot)
 
     etaP = eta * power_w
     power_cell = etaP * fx[:, None, None] * fy[None, :, None] * w_k
     absorbed_w = float(power_cell.sum())
+    incident_w = 0.5 * float(power_w) if half_y else float(power_w)
 
     info = {
-        "incident_power_W": float(power_w),
+        "incident_power_W": incident_w,
         "absorbed_power_W": absorbed_w,
-        "effective_absorptivity": float(absorbed_w / max(power_w, 1e-30)),
+        "effective_absorptivity": float(absorbed_w / max(incident_w, 1e-30)),
         "optical_penetration_depth_um": float(d_p * 1e6),
         "max_bounces_observed": 0,
         "laser_mode": "beer_lambert_vof",
