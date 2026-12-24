@@ -740,6 +740,111 @@ if WARP_AVAILABLE:
     _TF_RED_THREADS = 256
 
     @wp.kernel
+    def _tf_advect_axis_wy_kernel(
+        E_in: wp.array(dtype=wp.float64),
+        phi_in: wp.array(dtype=wp.float64),
+        Hm_in: wp.array(dtype=wp.float64),
+        Hg_in: wp.array(dtype=wp.float64),
+        u_ax: wp.array(dtype=wp.float64),
+        f_ax: wp.array(dtype=wp.float64),
+        c_ref: wp.array(dtype=wp.float64),
+        E_out: wp.array(dtype=wp.float64),
+        phi_out: wp.array(dtype=wp.float64),
+        exchange: wp.array(dtype=wp.float64),
+        dt_over_h: wp.float64,
+        axis: int,
+        nx: int,
+        ny: int,
+        nz: int,
+    ):
+        """One directional sweep of 3-sweep sequential WY enthalpy advection.
+
+        Matches void_transport.wy_update sweep-by-sweep so metal arriving on
+        sweep 0 carries its true temperature when departing on sweeps 1-2,
+        eliminating unsplit-advection 15,000-37,000 K and negative-K spikes,
+        and adds the exact uniform-T dilatation + void complement correction
+            delta = (Hg + c_ref * (Hm - Hg)) * (cf_hi - cf_lo)
+        into both E_out and the thermal ledger reservoir ``exchange``.
+        """
+        idx = wp.tid()
+        if idx >= nx * ny * nz:
+            return
+        i = idx / (ny * nz)
+        rem = idx - i * ny * nz
+        j = rem / nz
+        k = rem - j * nz
+        z = wp.float64(0.0)
+        one = wp.float64(1.0)
+
+        coord = k
+        dim_ax = nz
+        stride = int(1)
+        fid_lo = (i * ny + j) * (nz + 1) + k
+        fid_hi = fid_lo + 1
+        if axis == 0:
+            coord = i
+            dim_ax = nx
+            stride = ny * nz
+            fid_lo = (i * ny + j) * nz + k
+            fid_hi = fid_lo + stride
+        elif axis == 1:
+            coord = j
+            dim_ax = ny
+            stride = nz
+            fid_lo = (i * (ny + 1) + j) * nz + k
+            fid_hi = fid_lo + stride
+
+        Hm_c = Hm_in[idx]
+        Hg_c = Hg_in[idx]
+        cf_lo = z
+        fp_lo = z
+        cf_hi = z
+        fp_hi = z
+        net = z
+
+        if coord > 0:
+            cf_lo = wp.clamp(u_ax[fid_lo] * dt_over_h, wp.float64(-1.0), one)
+            fp_lo = f_ax[fid_lo]
+            fg_lo = cf_lo - fp_lo
+            if cf_lo >= z:
+                net += fp_lo * Hm_in[idx - stride] + fg_lo * Hg_in[idx - stride]
+            else:
+                net += fp_lo * Hm_c + fg_lo * Hg_c
+
+        if coord < dim_ax - 1:
+            cf_hi = wp.clamp(u_ax[fid_hi] * dt_over_h, wp.float64(-1.0), one)
+            fp_hi = f_ax[fid_hi]
+            fg_hi = cf_hi - fp_hi
+            if cf_hi >= z:
+                net -= fp_hi * Hm_c + fg_hi * Hg_c
+            else:
+                net -= fp_hi * Hm_in[idx + stride] + fg_hi * Hg_in[idx + stride]
+
+        ref = c_ref[idx]
+        div_ax = cf_hi - cf_lo
+        delta = (Hg_c + ref * (Hm_c - Hg_c)) * div_ax
+        E_out[idx] = E_in[idx] + net + delta
+        exchange[idx] += delta
+
+        # Exact WY sweep update matching void_transport.wy_update
+        v = phi_in[idx]
+        l = fp_lo
+        r = fp_hi
+        if ref > z:
+            v = one - v
+            l = cf_lo - l
+            r = cf_hi - r
+        rem_v = v - (wp.max(-l, z) + wp.max(r, z))
+        if rem_v < z and rem_v >= wp.float64(-2.0e-15):
+            rem_v = z
+        v = rem_v + (wp.max(l, z) + wp.max(-r, z))
+        if v > one and v <= one + wp.float64(2.0e-15):
+            v = one
+        if ref > z:
+            v = one - v
+        phi_out[idx] = v
+
+    @wp.kernel
     def _void_heat_correction(
         E: wp.array(dtype=wp.float64), Hg: wp.array(dtype=wp.float64),
         ux: wp.array(dtype=wp.float64), uy: wp.array(dtype=wp.float64),
@@ -931,7 +1036,12 @@ def _get_evap_table_gpu(
     from .recoil import _evap_model_mode, _resolve_single_params, evaporative_heat_flux
     evap_mode = _evap_model_mode()
     t_b, _, l_v, m_m, _ = _resolve_single_params(T_boil=T_boil, L_vap=L_vap, M=M)
-    key = (evap_mode, float(beta), float(t_b), float(l_v), float(m_m))
+    evap_3c = (
+        os.environ.get("LPBF_EVAP_CARD", "").strip(),
+        os.environ.get("LPBF_EVAP_BRANCH", "").strip(),
+        os.environ.get("LPBF_EVAP_GAMMA_AL", "").strip(),
+    )
+    key = (evap_mode, float(beta), float(t_b), float(l_v), float(m_m), evap_3c)
     entry = _TF_EVAP_CACHE.get(key)
     if entry is not None:
         return entry
@@ -1345,42 +1455,86 @@ def two_fluid_thermal_step_device(
     if gpu_substep_records:
         Hg_amb = Cg_f * max(float(T_ambient) - T0, 0.0)
         ux_w, uy_w, uz_w = u_comps_w
+        u_axes = (ux_w, uy_w, uz_w)
+        dth_axes = (
+            wp.float64(dt_vof / dx),
+            wp.float64(dt_vof / dy),
+            wp.float64(dt_vof / dz),
+        )
         E_cur_w = buf["E_a"]
         E_nxt_w = buf["E_b"]
-        for phi_next_w, (fx_w, fy_w, fz_w) in gpu_substep_records:
-            wp.launch(
-                _tf_build_Hm_Hg_kernel, dim=nc,
-                inputs=[buf["T"], H_grid_w, wp.float64(T0), wp.float64(inv_dT),
-                        int(material._H_grid.size), wp.float64(Cg_f),
-                        buf["Hm"], buf["Hg"], nc, int(void_ledger is not None)],
-                device=_DEV,
-            )
-            wp.launch(
-                _tf_advect_consistent_kernel, dim=nc,
-                inputs=[E_cur_w, buf["Hm"], buf["Hg"],
-                        ux_w, uy_w, uz_w,
-                        fx_w, fy_w, fz_w,
-                        E_nxt_w,
-                        wp.float64(dt_vof / dx),
-                        wp.float64(dt_vof / dy),
-                        wp.float64(dt_vof / dz),
-                        wp.float64(Hg_amb),
-                        1 if open_top else 0,
-                        int(nx), int(ny), int(nz)],
-                device=_DEV,
-            )
-            if void_ledger is not None:
-                wp.launch(_void_heat_correction, dim=nc,
-                          inputs=[E_nxt_w, buf["Hg"], ux_w, uy_w, uz_w, exchange,
-                                  wp.float64(dt_vof / dx), wp.float64(dt_vof / dy),
-                                  wp.float64(dt_vof / dz), ny, nz], device=_DEV)
-            wp.launch(
-                _tf_E_to_T_kernel, dim=nc,
-                inputs=[E_nxt_w, phi_next_w, H_grid_w, T_grid_w,
-                        wp.float64(Cg_f), buf["T"], nc, int(material._H_grid.size), int(void_ledger is not None)],
-                device=_DEV,
-            )
-            E_cur_w, E_nxt_w = E_nxt_w, E_cur_w
+        phi_cur_w = buf["phi"]
+        if "phi_tmp" not in buf:
+            buf["phi_tmp"] = wp.zeros(nc, dtype=wp.float64, device=_DEV)
+        phi_nxt_w = buf["phi_tmp"]
+        wp.copy(phi_cur_w, phi_prev_w, count=nc)
+        for rec in gpu_substep_records:
+            if len(rec) >= 4 and void_ledger is not None:
+                phi_next_w, f_axes, axis_order, c_ref_w = rec[0], rec[1], rec[2], rec[3]
+                for ax in axis_order:
+                    ax_i = int(ax)
+                    wp.launch(
+                        _tf_build_Hm_Hg_kernel, dim=nc,
+                        inputs=[buf["T"], H_grid_w, wp.float64(T0), wp.float64(inv_dT),
+                                int(material._H_grid.size), wp.float64(Cg_f),
+                                buf["Hm"], buf["Hg"], nc, 1],
+                        device=_DEV,
+                    )
+                    wp.launch(
+                        _tf_advect_axis_wy_kernel, dim=nc,
+                        inputs=[
+                            E_cur_w, phi_cur_w, buf["Hm"], buf["Hg"],
+                            u_axes[ax_i], f_axes[ax_i], c_ref_w,
+                            E_nxt_w, phi_nxt_w, exchange,
+                            dth_axes[ax_i], ax_i, int(nx), int(ny), int(nz),
+                        ],
+                        device=_DEV,
+                    )
+                    wp.launch(
+                        _tf_E_to_T_kernel, dim=nc,
+                        inputs=[E_nxt_w, phi_nxt_w, H_grid_w, T_grid_w,
+                                wp.float64(Cg_f), buf["T"], nc, int(material._H_grid.size), 1],
+                        device=_DEV,
+                    )
+                    E_cur_w, E_nxt_w = E_nxt_w, E_cur_w
+                    phi_cur_w, phi_nxt_w = phi_nxt_w, phi_cur_w
+                # Sync phi_cur_w to authoritative VOF substep end state
+                wp.copy(phi_cur_w, phi_next_w, count=nc)
+            else:
+                phi_next_w, (fx_w, fy_w, fz_w) = rec[0], rec[1]
+                wp.launch(
+                    _tf_build_Hm_Hg_kernel, dim=nc,
+                    inputs=[buf["T"], H_grid_w, wp.float64(T0), wp.float64(inv_dT),
+                            int(material._H_grid.size), wp.float64(Cg_f),
+                            buf["Hm"], buf["Hg"], nc, int(void_ledger is not None)],
+                    device=_DEV,
+                )
+                wp.launch(
+                    _tf_advect_consistent_kernel, dim=nc,
+                    inputs=[E_cur_w, buf["Hm"], buf["Hg"],
+                            ux_w, uy_w, uz_w,
+                            fx_w, fy_w, fz_w,
+                            E_nxt_w,
+                            wp.float64(dt_vof / dx),
+                            wp.float64(dt_vof / dy),
+                            wp.float64(dt_vof / dz),
+                            wp.float64(Hg_amb),
+                            1 if open_top else 0,
+                            int(nx), int(ny), int(nz)],
+                    device=_DEV,
+                )
+                if void_ledger is not None:
+                    wp.launch(_void_heat_correction, dim=nc,
+                              inputs=[E_nxt_w, buf["Hg"], ux_w, uy_w, uz_w, exchange,
+                                      wp.float64(dt_vof / dx), wp.float64(dt_vof / dy),
+                                      wp.float64(dt_vof / dz), ny, nz], device=_DEV)
+                wp.launch(
+                    _tf_E_to_T_kernel, dim=nc,
+                    inputs=[E_nxt_w, phi_next_w, H_grid_w, T_grid_w,
+                            wp.float64(Cg_f), buf["T"], nc, int(material._H_grid.size), int(void_ledger is not None)],
+                    device=_DEV,
+                )
+                E_cur_w, E_nxt_w = E_nxt_w, E_cur_w
 
     if void_ledger is not None:
         # Measure the final state from T, including inversion/clipping error.

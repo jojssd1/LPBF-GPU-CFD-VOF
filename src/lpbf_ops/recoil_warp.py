@@ -59,8 +59,8 @@ if WARP_AVAILABLE:
             w_0 = tp1 * tm1 * tm2 * wp.float64(0.5)
             w_1 = -tp1 * t * tm2 * wp.float64(0.5)
             w_2 = tp1 * t * tm1 / wp.float64(6.0)
-            return w_m1 * tab[i0 - 1] + w_0 * tab[i0] + w_1 * tab[i0 + 1] + w_2 * tab[i0 + 2]
-        return tab[i0] + t * (tab[i0 + 1] - tab[i0])
+            return wp.max(wp.float64(0.0), w_m1 * tab[i0 - 1] + w_0 * tab[i0] + w_1 * tab[i0 + 1] + w_2 * tab[i0 + 2])
+        return wp.max(wp.float64(0.0), tab[i0] + t * (tab[i0 + 1] - tab[i0]))
 
     @wp.kernel
     def _recoil_pcell_kernel(
@@ -252,6 +252,9 @@ def _get_prec_table_gpu(factor: float, recoil_kw: dict):
         os.environ.get("LPBF_T_BOIL_K", "").strip(),
         os.environ.get("LPBF_L_VAP_J_KG", "").strip(),
         os.environ.get("LPBF_M_MOL_KG", "").strip(),
+        os.environ.get("LPBF_EVAP_CARD", "").strip(),
+        os.environ.get("LPBF_EVAP_BRANCH", "").strip(),
+        os.environ.get("LPBF_EVAP_GAMMA_AL", "").strip(),
     )
     kw_key = tuple(sorted((k, float(v) if isinstance(v, (int, float)) else str(v))
                           for k, v in recoil_kw.items()))

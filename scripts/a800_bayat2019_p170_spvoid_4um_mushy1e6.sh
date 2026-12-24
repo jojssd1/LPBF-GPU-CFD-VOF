@@ -1,13 +1,13 @@
 #!/bin/bash
-#SBATCH --job-name=bayat_p170_4um
+#SBATCH --job-name=bayat_p170_a1a2b1
 #SBATCH --partition=Nvidia_A800
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --gres=gpu:1
 #SBATCH --time=01:00:00
-#SBATCH --output=runs/bayat2019_p170_4um_spvoid_mushy1e6_a800/slurm_%j.out
-#SBATCH --error=runs/bayat2019_p170_4um_spvoid_mushy1e6_a800/slurm_%j.err
+#SBATCH --output=runs/bayat2019_p170_4um_spvoid_a1a2b1_a800/slurm_%j.out
+#SBATCH --error=runs/bayat2019_p170_4um_spvoid_a1a2b1_a800/slurm_%j.err
 
 set -eo pipefail
 cd /public/home/yaojianhang/lpbf_a800/vof3d_solver_gpu_resident_20261201
@@ -28,10 +28,9 @@ export LPBF_VOID_HEIGHT_REFINE=1
 export LPBF_VOID_BUBBLE_COND=1
 export LPBF_VOID_BUBBLE_COND_PA=1013250.0
 export LPBF_VOID_BUBBLE_COND_MAX_CELLS=20
-export LPBF_VOID_BUBBLE_COND_STRIDE=2
+export LPBF_VOID_BUBBLE_COND_STRIDE=1
 export LPBF_VOID_BUBBLE_COND_ZOMBIE=1
 export LPBF_VOID_BUBBLE_COND_TAU_US=1.0
-export LPBF_VOID_BUBBLE_COND_HEAL_THR=0.50
 export LPBF_RAD_EPS=0.4
 export LPBF_CONV_H=25.0
 export LPBF_T_SURR_K=300.0
@@ -73,10 +72,10 @@ export LPBF_GFM_LOWPHI_GATE=0
 export LPBF_MUSHY_C=1e6
 export LPBF_FREEZE_SOLID_SURFACE=0
 
-OUTDIR="runs/bayat2019_p170_4um_spvoid_mushy1e6_a800"
+OUTDIR="runs/bayat2019_p170_4um_spvoid_a1a2b1_a800"
 mkdir -p "$OUTDIR/vtk"
 
-echo "=== Bayat 2019 P170 A800 (93a18ee, dx=4 um, mushy_C=1e6, 0->800 us, rad/conv + -10atm micro-bubble cond) ==="
+echo "=== Bayat 2019 P170 A800 (e8f3148 A1+A2+B1, dx=4 um, mushy_C=1e6, nonlinear curv + active-area recoil + conservative zombie sink) ==="
 nvidia-smi -L || true
 
 set +e

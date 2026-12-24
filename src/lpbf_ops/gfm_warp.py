@@ -1616,6 +1616,25 @@ def _mg_void_diag_rhs_kernel(phi: wp.array(dtype=wp.float64),
 
 
 @wp.kernel
+def _mg_void_diag_rhs_sink_kernel(phi: wp.array(dtype=wp.float64),
+                                  diag: wp.array(dtype=wp.float64),
+                                  b: wp.array(dtype=wp.float64),
+                                  p_x: wp.array(dtype=wp.float64),
+                                  s_div: wp.array(dtype=wp.float64),
+                                  diag_scale: wp.float64,
+                                  phi_thr: wp.float64,
+                                  n: int):
+    """Decouple void and all-blocked solid rows, also clearing s_div on decoupled rows."""
+    idx = wp.tid()
+    if idx < n:
+        if phi[idx] < phi_thr or diag[idx] <= wp.float64(0.0):
+            diag[idx] = diag_scale
+            b[idx] = wp.float64(0.0)
+            p_x[idx] = wp.float64(0.0)
+            s_div[idx] = wp.float64(0.0)
+
+
+@wp.kernel
 def _mg_void_face_prep_kernel(blocked: wp.array(dtype=wp.int32),
                               u: wp.array(dtype=wp.float64),
                               phi: wp.array(dtype=wp.float64),
@@ -2954,7 +2973,13 @@ def run_fused_visc_mg_device(
                   inputs=[mc["uz_top"], mc["rho_c"], proj.outer_ctop, proj.outer_diag,
                           proj.b, wp.float64(area_top), wp.float64(hz),
                           wp.float64(1.0 / float(dt)), nx, ny, nz], device=_DEV)
+    void_s_div_w = mc.get("void_s_div") if (single_void and not correction_only) else None
     if single_void:
+        # Inject void_s_div BEFORE decoupling void/solid-blocked rows so decoupled
+        # rows stay strictly b=0, s_div=0 and never corrupt pressure or div_linf.
+        if void_s_div_w is not None:
+            wp.launch(_mg_add_div_sink_rhs_kernel, dim=n0,
+                      inputs=[proj.b, void_s_div_w, wp.float64(vol / float(dt)), n0], device=_DEV)
         # Exact symmetric Dirichlet p=0 elimination: metal diag keeps +w_f, offdiag=0, void row=I
         wp.launch(_mg_void_zero_offdiag_kernel, dim=lev0["ncx"],
                   inputs=[mc["phi_c"], proj.outer_cx, wp.float64(void_thr), 0, nx, ny, nz], device=_DEV)
@@ -2963,16 +2988,17 @@ def run_fused_visc_mg_device(
         wp.launch(_mg_void_zero_offdiag_kernel, dim=lev0["ncz"],
                   inputs=[mc["phi_c"], proj.outer_cz, wp.float64(void_thr), 2, nx, ny, nz], device=_DEV)
         void_diag_scale = float(hx) / float(rho_l)
-        wp.launch(_mg_void_diag_rhs_kernel, dim=n0,
-                  inputs=[mc["phi_c"], proj.outer_diag, proj.b, proj.x,
-                          wp.float64(void_diag_scale), wp.float64(void_thr), n0], device=_DEV)
-    void_s_div_w = mc.get("void_s_div") if (single_void and not correction_only) else None
+        if void_s_div_w is not None:
+            wp.launch(_mg_void_diag_rhs_sink_kernel, dim=n0,
+                      inputs=[mc["phi_c"], proj.outer_diag, proj.b, proj.x, void_s_div_w,
+                              wp.float64(void_diag_scale), wp.float64(void_thr), n0], device=_DEV)
+        else:
+            wp.launch(_mg_void_diag_rhs_kernel, dim=n0,
+                      inputs=[mc["phi_c"], proj.outer_diag, proj.b, proj.x,
+                              wp.float64(void_diag_scale), wp.float64(void_thr), n0], device=_DEV)
     if s_div_w is not None:
         wp.launch(_mg_add_div_sink_rhs_kernel, dim=n0,
                   inputs=[proj.b, s_div_w, wp.float64(vol / float(dt)), n0], device=_DEV)
-    elif void_s_div_w is not None:
-        wp.launch(_mg_add_div_sink_rhs_kernel, dim=n0,
-                  inputs=[proj.b, void_s_div_w, wp.float64(vol / float(dt)), n0], device=_DEV)
     proj._build_mg_levels_from_outer(galerkin=single_void)
 
     if (not open_top_p) and (not single_void):
@@ -3035,7 +3061,8 @@ def run_fused_visc_mg_device(
         # The measured post-projection Linf divergence remains a separate gate.
         tol = projection_rtol
         if single_void:
-            tol = min(tol, 0.5e-5 * vol / (float(dt) * b0))
+            # Floor at 1e-13 so high-recoil steps never ask FP64 PCG for sub-epsilon residuals.
+            tol = min(tol, max(1.0e-13, 0.5e-5 * vol / (float(dt) * b0)))
         while iters < maxiter:
             count = min(proj.block, maxiter - iters)
             if proj.graph is not None and proj.graph_ok and count == proj.block:

@@ -1457,6 +1457,16 @@ class GPUResidentState:
                 self._mac_tmp = wp.empty_like(max(velocity, key=lambda u: u.size))
             for u, src in zip(velocity, transport):
                 wp.copy(u, src)
+        # Freeze Weymouth-Yue c_ref across all VOF substeps in single-phase void mode
+        # so cells with div(u) != 0 (advancing void or zombie bubble sink) never flip
+        # c_ref from 0 -> 1 mid-subcycle and destroy global metal volume.
+        wy_cref_w = None
+        if single_void:
+            from .vof_warp import _plic_wy_cref_kernel
+            if not hasattr(self, "_wy_cref"):
+                self._wy_cref = wp.zeros(nc, dtype=wp.float64, device=_DEV)
+            wp.launch(_plic_wy_cref_kernel, dim=nc, inputs=[self.phi_prev, self._wy_cref, nc], device=_DEV)
+            wy_cref_w = self._wy_cref
         for sub_i in range(n_vof_sub):
             slot = self._vof_slots[sub_i]
             axis_order = _WY_AXIS_ORDERS[self._wy_counter % 3]
@@ -1472,8 +1482,12 @@ class GPUResidentState:
                 mirror_y=mirror_y,
                 initial_planes=planes if sub_i == 0 else None,
                 budget_checked=bool(single_void),
+                c_ref_override=wy_cref_w,
             )
-            gpu_vof_records.append((slot["phi"], (slot["fx"], slot["fy"], slot["fz"])))
+            if single_void:
+                gpu_vof_records.append((slot["phi"], (slot["fx"], slot["fy"], slot["fz"]), axis_order, wy_cref_w))
+            else:
+                gpu_vof_records.append((slot["phi"], (slot["fx"], slot["fy"], slot["fz"])))
             if remap:
                 wp.copy(self.scale_c, phi_cur_in)
                 advect_mac(velocity, self.scale_c, self._mac_tmp, gpu_vof_records[-1][1],
@@ -1522,7 +1536,9 @@ class GPUResidentState:
         alpha_gas = k_gas / max(Cg, 1.0)
         alpha_max = max(alpha_metal, alpha_gas)
         fo_sum = alpha_max * dt * (1.0 / (dx * dx) + 1.0 / (dy * dy) + 1.0 / (dz * dz))
-        n_cond_sub = max(1, int(math.ceil(fo_sum / max(cfg.max_cond_fo, 1e-3))))
+        # Harmonic-mean face conductivity can double effective interface diffusivity (4*Fo_sub <= 1)
+        safe_max_fo = min(max(cfg.max_cond_fo, 1e-3), 0.24)
+        n_cond_sub = max(1, int(math.ceil(fo_sum / safe_max_fo)))
 
         evap_power_W = two_fluid_thermal_step_device(
             self.T, self.phi_prev, self.fl, self.q_laser_vol,

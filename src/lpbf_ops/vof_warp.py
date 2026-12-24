@@ -267,8 +267,8 @@ if WARP_AVAILABLE:
             return wp.float64(0.0)
         if aa < wp.float64(1e-15) or bb < wp.float64(1e-15):
             den = wp.max(aa, bb)
-            return wp.clamp(c / wp.max(den, wp.float64(1e-300)), wp.float64(0.0), wp.float64(1.0))
-        ab = wp.max(aa * bb, wp.float64(1e-300))
+            return wp.clamp(c / wp.max(den, wp.float64(1e-35)), wp.float64(0.0), wp.float64(1.0))
+        ab = wp.max(aa * bb, wp.float64(1e-35))
         m = wp.min(aa, bb)
         M = wp.max(aa, bb)
         if c <= m:
@@ -276,7 +276,7 @@ if WARP_AVAILABLE:
         if c >= M:
             d = aa + bb - c
             return wp.float64(1.0) - d * d / (wp.float64(2.0) * ab)
-        return (c - wp.float64(0.5) * m) / wp.max(M, wp.float64(1e-300))
+        return (c - wp.float64(0.5) * m) / wp.max(M, wp.float64(1e-35))
 
     @wp.func
     def _plic_antideriv(a: wp.float64, b: wp.float64, c: wp.float64) -> wp.float64:
@@ -290,7 +290,7 @@ if WARP_AVAILABLE:
             m = wp.float64(0.0)
             M = a_s
         else:
-            ab = wp.max(aa * bb, wp.float64(1e-300))
+            ab = wp.max(aa * bb, wp.float64(1e-35))
             m = wp.min(aa, bb)
             M = wp.max(aa, bb)
         cc = wp.max(c, wp.float64(0.0))
@@ -311,7 +311,7 @@ if WARP_AVAILABLE:
     @wp.func
     def _plic_volume(nx: wp.float64, ny: wp.float64, nz: wp.float64,
                      a: wp.float64) -> wp.float64:
-        return (_plic_antideriv(ny, nz, a) - _plic_antideriv(ny, nz, a - nx)) / wp.max(nx, wp.float64(1e-300))
+        return (_plic_antideriv(ny, nz, a) - _plic_antideriv(ny, nz, a - nx)) / wp.max(nx, wp.float64(1e-35))
 
     @wp.kernel
     def _interface_normals_kernel(phi: wp.array(dtype=wp.float64),
@@ -910,6 +910,9 @@ if WARP_AVAILABLE:
             else:
                 a_eff = a_eff - normals[donor * 3 + 2] * (wp.float64(1.0) - t)
         nrm_eff = wp.sqrt(nxv * nxv + nyv * nyv + nzv * nzv)
+        if nrm_eff <= wp.float64(1e-30):
+            flux[fid] = c * ph
+            return
         u = nxv / nrm_eff
         v = nyv / nrm_eff
         w = nzv / nrm_eff
@@ -1354,6 +1357,7 @@ def plic_flux_step_device(
     mirror_y: bool = False,
     initial_planes=None,
     budget_checked: bool = False,
+    c_ref_override=None,
 ):
     """One PLIC substep. Single-phase WY needs <= 1/2 cell inflow and outflow.
 
@@ -1366,7 +1370,7 @@ def plic_flux_step_device(
     buf = _get_plic_buffers(nx, ny, nz)
     pcur = buf["phi_a"]
     out = buf["phi_b"]
-    c_ref = buf["c_ref"]
+    c_ref = c_ref_override if c_ref_override is not None else buf["c_ref"]
     nrm_raw = buf["nrm_raw"]
     nrm_fixed = buf["nrm_fixed"]
     nrm_now = buf["nrm_now"]
@@ -1383,7 +1387,7 @@ def plic_flux_step_device(
         if flag.numpy()[0] != 0.:
             raise ValueError("Single-phase WY volume budget exceeded. Subcycle the step.")
     wp.copy(pcur, phi_in_w, count=nc)
-    if weymouth_yue:
+    if weymouth_yue and c_ref_override is None:
         wp.launch(_plic_wy_cref_kernel, dim=nc, inputs=[pcur, c_ref, nc], device=_DEV)
 
     for axis in range(3):

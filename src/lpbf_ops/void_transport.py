@@ -48,6 +48,8 @@ def limit_flux(p: wp.array(dtype=wp.float64), c: wp.array(dtype=wp.float64),
     i = pair[0]
     j = pair[1]
     z = wp.float64(0.)
+    one = wp.float64(1.)
+    p_cl = wp.clamp(p[q], z, one)
     a = wp.max(-c[i], z)
     b = wp.max(c[j], z)
     x = wp.float64(0.)
@@ -58,14 +60,22 @@ def limit_flux(p: wp.array(dtype=wp.float64), c: wp.array(dtype=wp.float64),
         y = wp.clamp(f[j], z, b)
     metal = x+y
     gas = (a-x)+(b-y)
-    free = wp.float64(1.)-p[q]
-    if metal > p[q]:
-        x = x*(p[q]/metal)
-        y = p[q]-x
-    elif gas > free:
-        g = (a-x)*(free/gas)
-        x = a-g
-        y = b-(free-g)
+    free = one-p_cl
+    if metal > z:
+        if metal > p_cl:
+            x = x*(p_cl/metal)
+            y = p_cl-x
+    elif gas > z:
+        if gas > free:
+            g = (a-x)*(free/gas)
+            x = a-g
+            y = b-(free-g)
+    if metal > z and metal <= p_cl:
+        if gas > z:
+            if gas > free:
+                g = (a-x)*(free/gas)
+                x = a-g
+                y = b-(free-g)
     if a > z:
         f[i] = -wp.clamp(x, z, a)
     if b > z:
@@ -95,6 +105,8 @@ def wy_update(p: wp.array(dtype=wp.float64), f: wp.array(dtype=wp.float64),
     if rem < z and rem >= wp.float64(-2.e-15):
         rem = z  # subtraction roundoff only
     v = rem+(wp.max(l,z)+wp.max(-r,z))
+    if v > one and v <= one + wp.float64(2.e-15):
+        v = one  # addition roundoff only
     if ref[q] > z:
         v = one-v
     out[q] = v
