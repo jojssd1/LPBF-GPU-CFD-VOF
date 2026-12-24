@@ -583,7 +583,7 @@ def main() -> int:
                         "HYBRID_3D_CURV", "CURVATURE_MODE", "MARANGONI_3D", "MARANGONI_SCALE",
                         "SIGMA_OF_T", "CAP_FL_GATE", "RECOIL_NET", "CSF_RECOIL_LIT",
                         "K_LIQUID_CLAMP", "T_MAX_K", "RAD_EPS", "CONV_H", "T_SURR_K",
-                        "POWDER_FREEZE_MODE", "NO_SUBSTRATE_REFILL", "FREEZE_SOLID_SURFACE",
+                        "POWDER_FREEZE_MODE", "SOLID_BLOCK_FL", "NO_SUBSTRATE_REFILL", "FREEZE_SOLID_SURFACE",
                         "VOID_INTERFACE_COND", "VOID_HEIGHT_REFINE",
                         "VOID_BUBBLE_COND", "VOID_BUBBLE_COND_PA", "VOID_BUBBLE_COND_MAX_CELLS",
                         "VOID_BUBBLE_COND_STRIDE", "VOID_BUBBLE_COND_ZOMBIE", "VOID_BUBBLE_COND_TAU_US",

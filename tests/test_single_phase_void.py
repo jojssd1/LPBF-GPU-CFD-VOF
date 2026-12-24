@@ -166,10 +166,11 @@ def test_shared_solid_face(gpu):
     blocked = wp.zeros(3, dtype=wp.int32, device="cuda")
     phi = device(wp, [0.4, 0, 1, 0, 0, 0, 1, 0])
     fl = device(wp, [0, 0, 1, 0, 0, 0, 1, 0])
+    anchored = wp.from_numpy(np.ones(8, dtype=np.int32), device="cuda")
     for a, b in [(left, right), (right, left)]:
         u = device(wp, [1, 2, 3])
-        wp.launch(_block_solid_faces, 3, inputs=[phi, fl, a, b, blocked, u, 2, 1,
-                                                wp.float64(0.05)], device="cuda")
+        wp.launch(_block_solid_faces, 3, inputs=[phi, fl, anchored, a, b, blocked, u, 2, 1,
+                                                wp.float64(0.05), wp.float64(0.05)], device="cuda")
         np.testing.assert_array_equal(blocked.numpy(), [1, 0, 0])
         np.testing.assert_array_equal(u.numpy(), [0, 2, 3])
 

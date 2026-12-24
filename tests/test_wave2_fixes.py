@@ -24,11 +24,12 @@ def test_w2_h1_powder_solid_blocking_and_mushy_drag(gpu, monkeypatch):
     # 1. _mushy_drag_cell_kernel in single_void=1 vs two-phase
     phi = device(wp, [0.01, 0.20, 0.50, 1.0, 0.50])
     fl = device(wp, [0.0, 0.0, 0.0, 0.0, 1.0])
+    anchored = wp.from_numpy(np.array([1, 1, 1, 1, 1], dtype=np.int32), device="cuda")
     beta = wp.zeros(5, dtype=wp.float64, device="cuda")
     mushy_C = 1.0e6
     mushy_eps = 1.0e-4
     wp.launch(_mushy_drag_cell_kernel, dim=5,
-              inputs=[phi, fl, beta, wp.float64(mushy_C), wp.float64(mushy_eps), 1, wp.float64(0.05), 5],
+              inputs=[phi, fl, anchored, beta, wp.float64(mushy_C), wp.float64(mushy_eps), 1, wp.float64(0.05), 5],
               device="cuda")
     b = beta.numpy()
     expected_solid = mushy_C / mushy_eps  # 1e10

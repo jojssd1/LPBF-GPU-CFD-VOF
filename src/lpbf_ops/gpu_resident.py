@@ -126,6 +126,7 @@ if WARP_AVAILABLE:
     def _mushy_drag_cell_kernel(
         phi_arr: wp.array(dtype=wp.float64),
         fl_arr: wp.array(dtype=wp.float64),
+        anchored_arr: wp.array(dtype=wp.int32),
         beta_out: wp.array(dtype=wp.float64),
         mushy_C: wp.float64,
         mushy_eps: wp.float64,
@@ -137,7 +138,7 @@ if WARP_AVAILABLE:
         if i >= n_cells:
             return
         if single_void != 0:
-            if phi_arr[i] < void_thr:
+            if phi_arr[i] < void_thr or anchored_arr[i] == 0:
                 beta_out[i] = wp.float64(0.0)
                 return
             efl = wp.clamp(fl_arr[i], wp.float64(0.0), wp.float64(1.0))
@@ -543,20 +544,177 @@ if WARP_AVAILABLE:
                 phi_arr[idx] = wp.float64(0.0)
 
     @wp.kernel
+    def _init_unmelted_powder_kernel(
+        phi: wp.array(dtype=wp.float64),
+        fl: wp.array(dtype=wp.float64),
+        unmelted: wp.array(dtype=wp.int32),
+        void_thr: wp.float64,
+        fl_thr: wp.float64,
+        n_metal: int,
+        nz: int,
+        n_cells: int,
+    ):
+        idx = wp.tid()
+        if idx >= n_cells:
+            return
+        k = idx - (idx / nz) * nz
+        if k >= n_metal and phi[idx] >= void_thr and fl[idx] < fl_thr:
+            unmelted[idx] = int(1)
+        else:
+            unmelted[idx] = int(0)
+
+    @wp.kernel
+    def _anchor_init_kernel(
+        phi: wp.array(dtype=wp.float64),
+        fl: wp.array(dtype=wp.float64),
+        unmelted: wp.array(dtype=wp.int32),
+        core_out: wp.array(dtype=wp.int32),
+        void_thr: wp.float64,
+        fl_thr: wp.float64,
+        n_metal: int,
+        powder_freeze: int,
+        nz: int,
+        n_cells: int,
+    ):
+        idx = wp.tid()
+        if idx >= n_cells:
+            return
+        k = idx - (idx / nz) * nz
+        # Monotonic decay: once an initial powder voxel melts or empties,
+        # it can never re-anchor a passing airborne spatter droplet.
+        if unmelted[idx] != 0:
+            if phi[idx] < void_thr or fl[idx] >= fl_thr:
+                unmelted[idx] = int(0)
+        if n_metal > 0:
+            if k < n_metal:
+                core_out[idx] = int(1)
+            elif powder_freeze != 0 and unmelted[idx] != 0:
+                core_out[idx] = int(1)
+            else:
+                core_out[idx] = int(0)
+        else:
+            if k == 0 and phi[idx] >= void_thr:
+                core_out[idx] = int(1)
+            elif powder_freeze != 0 and unmelted[idx] != 0:
+                core_out[idx] = int(1)
+            else:
+                core_out[idx] = int(0)
+
+    @wp.kernel
+    def _anchor_flood_step_kernel(
+        phi: wp.array(dtype=wp.float64),
+        src: wp.array(dtype=wp.int32),
+        dst: wp.array(dtype=wp.int32),
+        changed: wp.array(dtype=wp.int32),
+        k_start: int,
+        nx: int,
+        ny: int,
+        nz: int,
+    ):
+        nz_top = nz - k_start
+        t = wp.tid()
+        if t >= nx * ny * nz_top:
+            return
+        ij = t / nz_top
+        k = k_start + (t - ij * nz_top)
+        i = ij / ny
+        j = ij - i * ny
+        idx = (i * ny + j) * nz + k
+        if src[idx] != 0:
+            dst[idx] = int(1)
+            return
+        if phi[idx] < wp.float64(0.5):
+            dst[idx] = int(0)
+            return
+        s = ny * nz
+        hit = int(0)
+        if i > 0:
+            if src[idx - s] != 0:
+                hit = int(1)
+        if i < nx - 1:
+            if src[idx + s] != 0:
+                hit = int(1)
+        if j > 0:
+            if src[idx - nz] != 0:
+                hit = int(1)
+        if j < ny - 1:
+            if src[idx + nz] != 0:
+                hit = int(1)
+        if k > 0:
+            if src[idx - 1] != 0:
+                hit = int(1)
+        if k < nz - 1:
+            if src[idx + 1] != 0:
+                hit = int(1)
+        dst[idx] = hit
+        if hit != 0:
+            changed[0] = int(1)
+
+    @wp.kernel
+    def _anchor_dilate_halo_kernel(
+        phi: wp.array(dtype=wp.float64),
+        core: wp.array(dtype=wp.int32),
+        anchored_out: wp.array(dtype=wp.int32),
+        void_thr: wp.float64,
+        k_start: int,
+        nx: int,
+        ny: int,
+        nz: int,
+    ):
+        nz_top = nz - k_start
+        t = wp.tid()
+        if t >= nx * ny * nz_top:
+            return
+        ij = t / nz_top
+        k = k_start + (t - ij * nz_top)
+        i = ij / ny
+        j = ij - i * ny
+        idx = (i * ny + j) * nz + k
+        if core[idx] != 0:
+            anchored_out[idx] = int(1)
+            return
+        if phi[idx] < void_thr:
+            anchored_out[idx] = int(0)
+            return
+        s = ny * nz
+        hit = int(0)
+        if i > 0:
+            if core[idx - s] != 0:
+                hit = int(1)
+        if i < nx - 1:
+            if core[idx + s] != 0:
+                hit = int(1)
+        if j > 0:
+            if core[idx - nz] != 0:
+                hit = int(1)
+        if j < ny - 1:
+            if core[idx + nz] != 0:
+                hit = int(1)
+        if k > 0:
+            if core[idx - 1] != 0:
+                hit = int(1)
+        if k < nz - 1:
+            if core[idx + 1] != 0:
+                hit = int(1)
+        anchored_out[idx] = hit
+
+    @wp.kernel
     def _block_solid_faces(
         phi: wp.array(dtype=wp.float64), fl: wp.array(dtype=wp.float64),
+        anchored: wp.array(dtype=wp.int32),
         left: wp.array(dtype=wp.int32), right: wp.array(dtype=wp.int32),
         blocked: wp.array(dtype=wp.int32), u: wp.array(dtype=wp.float64),
-        nz: int, layers: int, threshold: wp.float64,
+        nz: int, layers: int, threshold: wp.float64, fl_thr: wp.float64,
     ):
         # One shared no-penetration constraint for both neighbours. Cold gas
-        # never turns into metal. Exclude the same faces from the Poisson solve.
+        # never turns into metal, and detached airborne spatter (anchored == 0)
+        # is never pinned in mid-air. Exclude the same faces from Poisson solve.
         f = wp.tid()
         l = left[f]
         h = right[f]
         blocked[f] = 0
-        if ((l % nz < layers and phi[l] >= threshold and fl[l] < wp.float64(0.5))
-                or (h % nz < layers and phi[h] >= threshold and fl[h] < wp.float64(0.5))):
+        if ((l % nz < layers and anchored[l] != 0 and phi[l] >= threshold and fl[l] < fl_thr)
+                or (h % nz < layers and anchored[h] != 0 and phi[h] >= threshold and fl[h] < fl_thr)):
             blocked[f] = 1
             u[f] = wp.float64(0.0)
 
@@ -923,6 +1081,11 @@ class GPUResidentState:
         self.kappa_raw = wp.zeros(self.nc, dtype=wp.float64, device=_DEV)
         self.beta_cell = wp.zeros(self.nc, dtype=wp.float64, device=_DEV)
         self.scale_c = wp.zeros(self.nc, dtype=wp.float64, device=_DEV)
+        self._unmelted_powder = None
+        self._anchor_a = wp.zeros(self.nc, dtype=wp.int32, device=_DEV)
+        self._anchor_b = wp.zeros(self.nc, dtype=wp.int32, device=_DEV)
+        self._anchored = wp.zeros(self.nc, dtype=wp.int32, device=_DEV)
+        self._anchor_changed = wp.zeros(1, dtype=wp.int32, device=_DEV)
 
         # Optional Option C: two-species (metal vapor Yv + Argon) closed-cavity condensation
         self._vapor_cond_tau_s = float(os.environ.get("LPBF_VAPOR_COND_TAU_US", "0").strip() or "0") * 1e-6
@@ -1044,7 +1207,55 @@ class GPUResidentState:
         wp.launch(_reduce_sum_3_p2_kernel, dim=1, inputs=[self._r0, self._r0, self._r0, self._sc, 0, _RED_THREADS, 0], device=_DEV)
         return float(self._sc.numpy()[0])
 
-    def _project_remap(self, dt, layers):
+    def _update_anchored_solid(self, n_metal: int, powder_freeze: bool, fl_block_thr: float) -> None:
+        """Compute anchored-solid mask in VRAM (1 = substrate, undisturbed initial
+        cold powder, or substrate-connected metal + 1-cell interface halo;
+        0 = detached airborne spatter exempt from Eulerian solid pinning/drag)."""
+        nx, ny, nz = self.nx, self.ny, self.nz
+        nc = self.nc
+        v_thr = wp.float64(self.void_thr)
+        f_thr = wp.float64(fl_block_thr)
+        if self._unmelted_powder is None:
+            self._unmelted_powder = wp.zeros(nc, dtype=wp.int32, device=_DEV)
+            wp.launch(
+                _init_unmelted_powder_kernel, dim=nc,
+                inputs=[self.phi, self.fl, self._unmelted_powder, v_thr, f_thr, int(n_metal), nz, nc],
+                device=_DEV,
+            )
+        wp.launch(
+            _anchor_init_kernel, dim=nc,
+            inputs=[self.phi, self.fl, self._unmelted_powder, self._anchor_a,
+                    v_thr, f_thr, int(n_metal), int(1 if powder_freeze else 0), nz, nc],
+            device=_DEV,
+        )
+        k_start = int(n_metal) if (0 < n_metal < nz) else 1
+        if k_start < nz:
+            wp.copy(self._anchor_b, self._anchor_a)
+            n_top = nx * ny * (nz - k_start)
+            src, dst = self._anchor_a, self._anchor_b
+            max_iters = nx + ny + (nz - k_start)
+            for it in range(max_iters):
+                if it % 8 == 0:
+                    self._anchor_changed.zero_()
+                wp.launch(
+                    _anchor_flood_step_kernel, dim=n_top,
+                    inputs=[self.phi, src, dst, self._anchor_changed, k_start, nx, ny, nz],
+                    device=_DEV,
+                )
+                src, dst = dst, src
+                if (it % 8 == 7) or (it == max_iters - 1):
+                    if int(self._anchor_changed.numpy()[0]) == 0:
+                        break
+            wp.copy(self._anchored, src)
+            wp.launch(
+                _anchor_dilate_halo_kernel, dim=n_top,
+                inputs=[self.phi, src, self._anchored, v_thr, k_start, nx, ny, nz],
+                device=_DEV,
+            )
+        else:
+            wp.copy(self._anchored, self._anchor_a)
+
+    def _project_remap(self, dt, layers, fl_block_thr: float = 0.05):
         """Enforce the new active set without repeating any physical source."""
         cfg, mc = self.flow_cfg, self.mc
         components = (self.ux, self.uy, self.uz)
@@ -1054,8 +1265,8 @@ class GPUResidentState:
             wp.launch(_pack_axis_from_3d_kernel, dim=idx.size, inputs=[
                 u, idx, mc["u_f"], wp.float64(0.), d, *self.shape, idx.size], device=_DEV)
         wp.launch(_block_solid_faces, dim=self.nf, inputs=[
-            self.phi, self.fl, mc["left"], mc["right"], mc["blocked"], mc["u_f"],
-            self.nz, layers, wp.float64(self.void_thr)], device=_DEV)
+            self.phi, self.fl, self._anchored, mc["left"], mc["right"], mc["blocked"], mc["u_f"],
+            self.nz, layers, wp.float64(self.void_thr), wp.float64(fl_block_thr)], device=_DEV)
         # Keep the physical pressure for snapshots and next-step warm start.
         # beta_cell has already been consumed by the viscous predictor.
         wp.copy(self.beta_cell, self.proj.x)
@@ -1101,6 +1312,10 @@ class GPUResidentState:
         if not (0 < n_top_exit and 0 < n_metal < nz - n_top_exit - 2):
             n_top_exit = 0
         powder_freeze = os.getenv("LPBF_POWDER_FREEZE_MODE", "0").strip() == "1"
+        _sbf = os.getenv("LPBF_SOLID_BLOCK_FL", "0.05").strip()
+        fl_block_thr = float(_sbf) if _sbf else 0.05
+        if not (0.0 < fl_block_thr <= 0.5):
+            raise ValueError(f"LPBF_SOLID_BLOCK_FL must be in (0, 0.5], got {fl_block_thr}")
         no_sub_refill = os.getenv("LPBF_NO_SUBSTRATE_REFILL", "0").strip() == "1"
         pin_layers = min(2, n_metal) if no_sub_refill else n_metal
         # A gated plume needs the physical previous step even with output off.
@@ -1255,9 +1470,12 @@ class GPUResidentState:
             wp.launch(_pack_axis_from_3d_kernel, dim=n_uz,
                       inputs=[f_mar_comps[2], self.mc["idx_z"], self.mc["extra_f"], wp.float64(0.0), 2, nx, ny, nz, n_uz], device=_DEV)
 
+        if single_void:
+            self._update_anchored_solid(n_metal, powder_freeze, fl_block_thr)
+
         wp.launch(
             _mushy_drag_cell_kernel, dim=nc,
-            inputs=[self.phi, self.fl, self.beta_cell, wp.float64(cfg.mushy_C),
+            inputs=[self.phi, self.fl, self._anchored, self.beta_cell, wp.float64(cfg.mushy_C),
                     wp.float64(cfg.mushy_eps), single_void, wp.float64(void_thr), nc],
             device=_DEV,
         )
@@ -1321,8 +1539,9 @@ class GPUResidentState:
             else:
                 layers = 0
             wp.launch(_block_solid_faces, dim=nf,
-                      inputs=[self.phi, self.fl, self.mc["left"], self.mc["right"],
-                              self.mc["blocked"], self.mc["u_f"], nz, layers, wp.float64(void_thr)],
+                      inputs=[self.phi, self.fl, self._anchored, self.mc["left"], self.mc["right"],
+                              self.mc["blocked"], self.mc["u_f"], nz, layers,
+                              wp.float64(void_thr), wp.float64(fl_block_thr)],
                       device=_DEV)
         t_forces_done = time.perf_counter()
 
@@ -1593,11 +1812,13 @@ class GPUResidentState:
         remap_time = 0.0
         if remap:
             start_remap = time.perf_counter()
+            if single_void:
+                self._update_anchored_solid(n_metal, powder_freeze, fl_block_thr)
             # Preserve subthreshold transport before the pressure solve
             # zeros faces outside its domain. Refresh active cells afterwards.
             wp.launch(_void_cell_velocity, dim=nc, inputs=[
                 self.phi, *velocity, self._carry, ny, nz, wp.float64(0.)], device=_DEV)
-            div2, it2, res2 = self._project_remap(dt, layers)
+            div2, it2, res2 = self._project_remap(dt, layers, fl_block_thr)
             wp.launch(_void_cell_velocity, dim=nc, inputs=[
                 self.phi, *velocity, self._carry, ny, nz, wp.float64(void_thr)], device=_DEV)
             div_linf = max(div_linf, div2)
