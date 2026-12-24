@@ -141,6 +141,58 @@ if WARP_AVAILABLE:
         out[ij] = -(hxx + hyy)
 
     @wp.kernel
+    def _nonlinear_height_curv_kernel(h: wp.array(dtype=wp.float64),
+                                      out: wp.array(dtype=wp.float64),
+                                      steep: wp.array(dtype=wp.int32),
+                                      has_steep: wp.array(dtype=wp.int32),
+                                      inv_2dx: wp.float64, inv_2dy: wp.float64,
+                                      inv_dx2: wp.float64, inv_dy2: wp.float64,
+                                      inv_4dxdy: wp.float64,
+                                      nx: int, ny: int, mirror_y: int):
+        """Exact nonlinear mean curvature of height field H(x,y) + steep-slope flag.
+
+        Computes:
+            kappa = -((1+Hy^2)*Hxx + (1+Hx^2)*Hyy - 2*Hx*Hy*Hxy) / (1+Hx^2+Hy^2)^(3/2)
+        with exact mirror symmetry at j=0 when mirror_y==1 (ghost j=-1 equals j=0).
+        Columns with |grad H| > 1.0 (slope > 45 deg, e.g., deep keyhole walls) are
+        flagged in ``steep`` so 3D normal-divergence curvature replaces the 2D graph.
+        """
+        ij = wp.tid()
+        if ij >= nx * ny:
+            return
+        i = ij / ny
+        j = ij - i * ny
+        im1 = wp.max(i - 1, 0)
+        ip1 = wp.min(i + 1, nx - 1)
+        jm1 = wp.max(j - 1, 0)
+        jp1 = wp.min(j + 1, ny - 1)
+        hc = h[ij]
+        h_xm = h[im1 * ny + j]
+        h_xp = h[ip1 * ny + j]
+        h_ym = h[i * ny + jm1]
+        h_yp = h[i * ny + jp1]
+        # Note: for mirror_y==1 at j==0, cell center is at +dy/2 so mirror ghost at -dy/2 equals j=0 (jm1==0).
+        hx = (h_xp - h_xm) * inv_2dx
+        hy = (h_yp - h_ym) * inv_2dy
+        hxx = (h_xp - wp.float64(2.0) * hc + h_xm) * inv_dx2
+        hyy = (h_yp - wp.float64(2.0) * hc + h_ym) * inv_dy2
+        h_pp = h[ip1 * ny + jp1]
+        h_pm = h[ip1 * ny + jm1]
+        h_mp = h[im1 * ny + jp1]
+        h_mm = h[im1 * ny + jm1]
+        hxy = (h_pp - h_pm - h_mp + h_mm) * inv_4dxdy
+        one = wp.float64(1.0)
+        g2 = hx * hx + hy * hy
+        den = one + g2
+        num = (one + hy * hy) * hxx + (one + hx * hx) * hyy - wp.float64(2.0) * hx * hy * hxy
+        out[ij] = -num / (den * wp.sqrt(den))
+        if g2 > one:
+            steep[ij] = int(1)
+            has_steep[0] = int(1)
+        else:
+            steep[ij] = int(0)
+
+    @wp.kernel
     def _main_height_and_overhang_kernel(
         phi: wp.array(dtype=wp.float64),
         h_main: wp.array(dtype=wp.float64),
@@ -348,6 +400,35 @@ if WARP_AVAILABLE:
         if k + 1 < nz:
             halo = halo + oh_raw[i * nyz + j * nz + (k + 1)]
         if halo > 0:
+            k3_out[tid] = k3_3d[tid]
+
+    @wp.kernel
+    def _apply_steep_halo_kernel(
+        steep: wp.array(dtype=wp.int32),
+        k3_3d: wp.array(dtype=wp.float64),
+        k3_out: wp.array(dtype=wp.float64),
+        nx: int,
+        ny: int,
+        nz: int,
+    ):
+        tid = wp.tid()
+        nc = nx * ny * nz
+        if tid >= nc:
+            return
+        i = tid // (ny * nz)
+        rem = tid - i * (ny * nz)
+        j = rem // nz
+        ij = i * ny + j
+        st = steep[ij]
+        if i > 0:
+            st = st + steep[(i - 1) * ny + j]
+        if i + 1 < nx:
+            st = st + steep[(i + 1) * ny + j]
+        if j > 0:
+            st = st + steep[i * ny + (j - 1)]
+        if j + 1 < ny:
+            st = st + steep[i * ny + (j + 1)]
+        if st > 0:
             k3_out[tid] = k3_3d[tid]
 
     @wp.kernel
@@ -749,6 +830,8 @@ def _get_forces_buffers(nx: int, ny: int, nz: int):
         "k_gap": wp.zeros(nxy, dtype=wp.int32, device=_DEV),
         "oh_raw": wp.zeros(nc, dtype=wp.int32, device=_DEV),
         "has_oh": wp.zeros(1, dtype=wp.int32, device=_DEV),
+        "steep": wp.zeros(nxy, dtype=wp.int32, device=_DEV),
+        "has_steep": wp.zeros(1, dtype=wp.int32, device=_DEV),
         "phi_sa": wp.zeros(nc, dtype=wp.float64, device=_DEV),
         "phi_sb": wp.zeros(nc, dtype=wp.float64, device=_DEV),
         "n3x": wp.zeros(nc, dtype=wp.float64, device=_DEV),
@@ -1005,7 +1088,34 @@ def curvature_device(phi_w, k3_out_w, dx: float, dy: float, dz: float,
         wp.launch(_surface_height_kernel, dim=nx * ny,
                   inputs=[phi_w, buf["height"], int(nx), int(ny), int(nz), wp.float64(dz)], device=_DEV)
 
-    if mode == "psd" or int(nx) < 5 or int(ny) < 5:
+    has_steep = False
+    if mode == "nonlinear" and int(nx) >= 3 and int(ny) >= 3:
+        a = buf["height"]
+        b = buf["k2_b"]
+        for _ in range(int(pre)):
+            wp.launch(_smooth_x_kernel, dim=nx, inputs=[a, b, int(nx), int(ny)], device=_DEV)
+            a, b = b, a
+            wp.launch(_smooth_y_kernel, dim=ny, inputs=[a, b, int(nx), int(ny), mir_flag], device=_DEV)
+            a, b = b, a
+        out = b
+        buf["has_steep"].zero_()
+        wp.launch(
+            _nonlinear_height_curv_kernel, dim=nx * ny,
+            inputs=[
+                a, out, buf["steep"], buf["has_steep"],
+                wp.float64(0.5 / float(dx)), wp.float64(0.5 / float(dy)),
+                wp.float64(1.0 / (float(dx) * float(dx))),
+                wp.float64(1.0 / (float(dy) * float(dy))),
+                wp.float64(0.25 / (float(dx) * float(dy))),
+                int(nx), int(ny), mir_flag,
+            ],
+            device=_DEV,
+        )
+        if hybrid_3d:
+            has_steep = int(buf["has_steep"].numpy()[0]) != 0
+        a = out
+        b = buf["k2_a"] if out is buf["k2_b"] else buf["k2_b"]
+    elif mode == "psd" or int(nx) < 5 or int(ny) < 5:
         a = buf["height"]
         b = buf["k2_b"]
         for _ in range(int(pre)):
@@ -1036,7 +1146,7 @@ def curvature_device(phi_w, k3_out_w, dx: float, dy: float, dz: float,
     wp.launch(_broadcast_kappa_kernel, dim=nx * ny * nz,
               inputs=[a, k3_out_w, int(nx), int(ny), int(nz)], device=_DEV)
 
-    if has_overhang:
+    if has_overhang or has_steep:
         nc = int(nx) * int(ny) * int(nz)
         sa = buf["phi_sa"]
         sb = buf["phi_sb"]
@@ -1061,9 +1171,14 @@ def curvature_device(phi_w, k3_out_w, dx: float, dy: float, dz: float,
         wp.launch(_kappa_from_normal_3d_kernel, dim=nc,
                   inputs=[buf["n3x"], buf["n3y"], buf["n3z"], buf["k3_3d"],
                           int(nx), int(ny), int(nz), inv_2dx, inv_2dy, inv_2dz, lim, mir_flag], device=_DEV)
-        wp.launch(_apply_overhang_halo_kernel, dim=nc,
-                  inputs=[buf["oh_raw"], buf["k_gap"], buf["k3_3d"], k3_out_w,
-                          int(nx), int(ny), int(nz)], device=_DEV)
+        if has_steep:
+            wp.launch(_apply_steep_halo_kernel, dim=nc,
+                      inputs=[buf["steep"], buf["k3_3d"], k3_out_w,
+                              int(nx), int(ny), int(nz)], device=_DEV)
+        if has_overhang:
+            wp.launch(_apply_overhang_halo_kernel, dim=nc,
+                      inputs=[buf["oh_raw"], buf["k_gap"], buf["k3_3d"], k3_out_w,
+                              int(nx), int(ny), int(nz)], device=_DEV)
     return k3_out_w
 
 

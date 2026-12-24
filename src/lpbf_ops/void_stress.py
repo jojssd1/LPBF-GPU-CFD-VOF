@@ -103,10 +103,18 @@ def recoil_jump(left: wp.array(dtype=wp.int32), right: wp.array(dtype=wp.int32),
         b = z
     jump[f] = z
     if a != b:
-        # Weight only active metal cells (p >= threshold) by their volume fraction
-        # so overheated subthreshold slivers (p < threshold) cannot inject MPa
-        # recoil spikes into adjacent bulk liquid, while preserving exact
-        # telescoping integral = 1.000000 for uniform surface pressure.
-        wl = a
-        wr = b
+        # Weight only active metal interface cells (p >= threshold) by their
+        # PLIC surface area density so cold bulk metal (area == 0) does not
+        # dilute the boiling surface recoil jump, while subthreshold slivers
+        # (p < threshold) remain strictly excluded. Fallback to volume
+        # fraction when neither side has a reconstructed PLIC cut.
+        wl = z
+        wr = z
+        if a > z:
+            wl = area[l]
+        if b > z:
+            wr = area[r]
+        if wl + wr <= z:
+            wl = a
+            wr = b
         jump[f] = (b-a)*(pressure[l]*wl+pressure[r]*wr)/(wl+wr)

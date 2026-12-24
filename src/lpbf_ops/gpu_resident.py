@@ -933,9 +933,11 @@ class GPUResidentState:
                 self.nx, self.ny, self.nz, half_y=(flow_cfg.symmetry == (1, -1))
             )
             self.mc["void_p_cond"] = self.void_bubble_cond.p_cond
+            self.mc["void_s_div"] = self.void_bubble_cond.s_div
         else:
             self.void_bubble_cond = None
             self.mc["void_p_cond"] = None
+            self.mc["void_s_div"] = None
 
         # Optional tabulated liquid viscosity mu_l(T) nodes in GPU VRAM
         mu_T = getattr(material, "mu_T_nodes", None)
@@ -1363,6 +1365,8 @@ class GPUResidentState:
                 self.phi, self.T, void_thr,
                 T_boil=float(cfg.T_boil_K),
                 T_liq=float(mat.T_liq),
+                fl=self.fl,
+                dt=float(dt),
             )
 
         _tp, t_viscous_s, t_face_jump_s, t_h2d, t_cg, t3, iters, res = run_fused_visc_mg_device(

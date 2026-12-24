@@ -313,7 +313,26 @@ def curvature_psd_hybrid(fl, dx: float, dy: float, dz: float,
     has_oh = bool(np.any(oh_raw))
     if not has_oh:
         h_main = surface_height(p, dz)
-    if mode == "psd" or nx < 5 or ny < 5:
+    steep_mask = None
+    if mode == "nonlinear" and nx >= 3 and ny >= 3:
+        hs = _smooth_2d_step(h_main, pre, mirror_y=mirror_y)
+        p2 = np.pad(hs, ((1, 1), (0, 0)), mode="edge")
+        if mirror_y:
+            p2 = np.concatenate([p2[:, :1], p2, p2[:, -1:]], axis=1)
+        else:
+            p2 = np.pad(p2, ((0, 0), (1, 1)), mode="edge")
+        hc = p2[1:-1, 1:-1]
+        hx = (p2[2:, 1:-1] - p2[:-2, 1:-1]) / (2.0 * dx)
+        hy = (p2[1:-1, 2:] - p2[1:-1, :-2]) / (2.0 * dy)
+        hxx = (p2[2:, 1:-1] - 2.0 * hc + p2[:-2, 1:-1]) / (dx * dx)
+        hyy = (p2[1:-1, 2:] - 2.0 * hc + p2[1:-1, :-2]) / (dy * dy)
+        hxy = (p2[2:, 2:] - p2[2:, :-2] - p2[:-2, 2:] + p2[:-2, :-2]) / (4.0 * dx * dy)
+        g2 = hx * hx + hy * hy
+        den = 1.0 + g2
+        num = (1.0 + hy * hy) * hxx + (1.0 + hx * hx) * hyy - 2.0 * hx * hy * hxy
+        k2 = _smooth_2d_step(-num / (den * np.sqrt(den)), post, mirror_y=mirror_y)
+        steep_mask = (g2 > 1.0)
+    elif mode == "psd" or nx < 5 or ny < 5:
         hs = _smooth_2d_step(h_main, pre, mirror_y=mirror_y)
         px = np.pad(hs, ((1, 1), (0, 0)), mode="edge")
         hxx = (px[2:, :] - 2.0 * px[1:-1, :] + px[:-2, :]) / (dx * dx)
@@ -331,18 +350,27 @@ def curvature_psd_hybrid(fl, dx: float, dy: float, dz: float,
     lim = 1.0 / dx
     k3_out = np.repeat(np.clip(k2, -lim, lim)[:, :, None], nz, axis=2)
 
-    if np.any(oh_raw):
+    has_steep = bool(steep_mask is not None and np.any(steep_mask))
+    if np.any(oh_raw) or has_steep:
         k3_3d = curvature_3d_presmoothed(p, dx, dy, dz, mirror_y=mirror_y, smooth_passes=2)
-        halo = oh_raw.copy()
-        halo[1:, :, :] |= oh_raw[:-1, :, :]
-        halo[:-1, :, :] |= oh_raw[1:, :, :]
-        halo[:, 1:, :] |= oh_raw[:, :-1, :]
-        halo[:, :-1, :] |= oh_raw[:, 1:, :]
-        halo[:, :, 1:] |= oh_raw[:, :, :-1]
-        halo[:, :, :-1] |= oh_raw[:, :, 1:]
-        k_idx = np.arange(nz, dtype=np.int32)[None, None, :]
-        mask = (halo != 0) & (k_idx >= k_gap[:, :, None])
-        k3_out[mask] = k3_3d[mask]
+        if has_steep:
+            sh = steep_mask.copy()
+            sh[1:, :] |= steep_mask[:-1, :]
+            sh[:-1, :] |= steep_mask[1:, :]
+            sh[:, 1:] |= steep_mask[:, :-1]
+            sh[:, :-1] |= steep_mask[:, 1:]
+            k3_out[sh, :] = k3_3d[sh, :]
+        if np.any(oh_raw):
+            halo = oh_raw.copy()
+            halo[1:, :, :] |= oh_raw[:-1, :, :]
+            halo[:-1, :, :] |= oh_raw[1:, :, :]
+            halo[:, 1:, :] |= oh_raw[:, :-1, :]
+            halo[:, :-1, :] |= oh_raw[:, 1:, :]
+            halo[:, :, 1:] |= oh_raw[:, :, :-1]
+            halo[:, :, :-1] |= oh_raw[:, :, 1:]
+            k_idx = np.arange(nz, dtype=np.int32)[None, None, :]
+            mask = (halo != 0) & (k_idx >= k_gap[:, :, None])
+            k3_out[mask] = k3_3d[mask]
     return k3_out
 
 

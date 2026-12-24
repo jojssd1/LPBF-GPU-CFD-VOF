@@ -1794,6 +1794,57 @@ def _mg_div_linf_metal_p1_kernel(phi: wp.array(dtype=wp.float64),
 
 
 @wp.kernel
+def _mg_div_linf_metal_sink_p1_kernel(phi: wp.array(dtype=wp.float64),
+                                      u_face: wp.array(dtype=wp.float64),
+                                      s_div: wp.array(dtype=wp.float64),
+                                      area: wp.array(dtype=wp.float64),
+                                      volume: wp.array(dtype=wp.float64),
+                                      idx_x: wp.array(dtype=wp.int32),
+                                      idx_y: wp.array(dtype=wp.int32),
+                                      idx_z: wp.array(dtype=wp.int32),
+                                      partial: wp.array(dtype=wp.float64),
+                                      phi_thr: wp.float64,
+                                      nx: int, ny: int, nz: int, n_red: int):
+    """Measure projection divergence residual |div(u) - s_div| on active metal cells."""
+    tid = wp.tid()
+    n = nx * ny * nz
+    m = wp.float64(0.0)
+    idx = tid
+    while idx < n:
+        if phi[idx] >= phi_thr:
+            i = idx / (ny * nz)
+            rem = idx - i * ny * nz
+            j = rem / nz
+            k = rem - j * nz
+            vd = wp.float64(0.0)
+            if i > 0:
+                f = idx_x[(i - 1) * ny * nz + j * nz + k]
+                vd -= area[f] * u_face[f]
+            if i < nx - 1:
+                f = idx_x[i * ny * nz + j * nz + k]
+                vd += area[f] * u_face[f]
+            if j > 0:
+                f = idx_y[i * (ny - 1) * nz + (j - 1) * nz + k]
+                vd -= area[f] * u_face[f]
+            if j < ny - 1:
+                f = idx_y[i * (ny - 1) * nz + j * nz + k]
+                vd += area[f] * u_face[f]
+            if k > 0:
+                f = idx_z[(i * ny + j) * (nz - 1) + (k - 1)]
+                vd -= area[f] * u_face[f]
+            if k < nz - 1:
+                f = idx_z[(i * ny + j) * (nz - 1) + k]
+                vd += area[f] * u_face[f]
+            val = wp.abs(vd / volume[idx] - s_div[idx])
+            if not wp.isfinite(val):
+                m = wp.float64(1.0e30)
+            elif val > m:
+                m = val
+        idx += n_red
+    partial[tid] = m
+
+
+@wp.kernel
 def _reduce_max_p2_f64(partial: wp.array(dtype=wp.float64),
                        out: wp.array(dtype=wp.float64),
                        n_red: int):
@@ -2915,9 +2966,13 @@ def run_fused_visc_mg_device(
         wp.launch(_mg_void_diag_rhs_kernel, dim=n0,
                   inputs=[mc["phi_c"], proj.outer_diag, proj.b, proj.x,
                           wp.float64(void_diag_scale), wp.float64(void_thr), n0], device=_DEV)
+    void_s_div_w = mc.get("void_s_div") if (single_void and not correction_only) else None
     if s_div_w is not None:
         wp.launch(_mg_add_div_sink_rhs_kernel, dim=n0,
                   inputs=[proj.b, s_div_w, wp.float64(vol / float(dt)), n0], device=_DEV)
+    elif void_s_div_w is not None:
+        wp.launch(_mg_add_div_sink_rhs_kernel, dim=n0,
+                  inputs=[proj.b, void_s_div_w, wp.float64(vol / float(dt)), n0], device=_DEV)
     proj._build_mg_levels_from_outer(galerkin=single_void)
 
     if (not open_top_p) and (not single_void):
@@ -3025,10 +3080,16 @@ def run_fused_visc_mg_device(
                           proj.red_buf, wp.float64(area_top), nx, ny, nz, _RED_THREADS], device=_DEV)
     elif single_void:
         # QA Fix #3: Measure incompressibility strictly over metal cells (phi >= void_thr)
-        wp.launch(_mg_div_linf_metal_p1_kernel, dim=_RED_THREADS,
-                  inputs=[mc["phi_c"], mc["u_f"], mc["area"], mc["volume"],
-                          mc["idx_x"], mc["idx_y"], mc["idx_z"],
-                          proj.red_buf, wp.float64(void_thr), nx, ny, nz, _RED_THREADS], device=_DEV)
+        if void_s_div_w is not None:
+            wp.launch(_mg_div_linf_metal_sink_p1_kernel, dim=_RED_THREADS,
+                      inputs=[mc["phi_c"], mc["u_f"], void_s_div_w, mc["area"], mc["volume"],
+                              mc["idx_x"], mc["idx_y"], mc["idx_z"],
+                              proj.red_buf, wp.float64(void_thr), nx, ny, nz, _RED_THREADS], device=_DEV)
+        else:
+            wp.launch(_mg_div_linf_metal_p1_kernel, dim=_RED_THREADS,
+                      inputs=[mc["phi_c"], mc["u_f"], mc["area"], mc["volume"],
+                              mc["idx_x"], mc["idx_y"], mc["idx_z"],
+                              proj.red_buf, wp.float64(void_thr), nx, ny, nz, _RED_THREADS], device=_DEV)
     else:
         wp.launch(_mg_div_linf_p1_kernel, dim=_RED_THREADS,
                   inputs=[mc["u_f"], mc["area"], mc["volume"],
