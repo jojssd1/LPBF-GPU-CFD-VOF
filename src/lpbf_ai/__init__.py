@@ -64,6 +64,11 @@ from .fast_neural_piso import (
     FastNeuralPoissonHook,
     apply_gfm_poisson_3d_inplace,
 )
+from .unified_neural_piso import (
+    CongruenceCUDAGraphRunner,
+    UnifiedNeuralPISOEngine,
+    assemble_viscous_brinkman_batch_gpu,
+)
 from .physics_losses import OSGeoTransolverLoss
 from .hybrid_rollout import HybridSingleTrackSolver, WarpCFDEscalator
 
@@ -98,6 +103,9 @@ __all__ = [
     "FastNeuralPISOEngine",
     "FastNeuralPoissonHook",
     "apply_gfm_poisson_3d_inplace",
+    "CongruenceCUDAGraphRunner",
+    "UnifiedNeuralPISOEngine",
+    "assemble_viscous_brinkman_batch_gpu",
     "NeuralNSSolver",
     "build_local_ns_features_torch",
     "build_universal_ns_cond",

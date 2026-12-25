@@ -27,6 +27,10 @@ from lpbf_ai.fast_neural_piso import (
     _solve_graph_body,
     apply_gfm_poisson_3d_inplace,
 )
+from lpbf_ai.unified_neural_piso import (
+    _solve_congruence_graph_body,
+    assemble_viscous_brinkman_batch_gpu,
+)
 
 
 def _make_synthetic_gfm_system(B: int = 1, Nx: int = 16, Ny: int = 12, Nz: int = 20):
@@ -239,3 +243,70 @@ def test_fast_inplace_operator_bucket_bbox_and_branchless_solve():
         )
         r_warm = float((b - apply_gfm_poisson_3d(p_warm, cx, cy, cz, diag, active)).norm() / b.norm())
         assert r_warm < r_cold, f"Branchless warm-start failed to improve residual: {r_warm:.3e} vs {r_cold:.3e}"
+
+
+def test_unified_congruence_batch3_scale_invariance_and_viscous_assembly():
+    """Verify batched B=3 congruence solver handles 10^9x per-sample scale jumps & viscous assembly is SPD."""
+    torch.manual_seed(29)
+    cx1, cy1, cz1, d1, a1 = _make_synthetic_gfm_system(B=1, Nx=24, Ny=16, Nz=24)
+    # Build B=3 batch with wildly different per-sample operator & RHS scales (1e-4, 1.0, 1e+5)!
+    scales_A = torch.tensor([1e-4, 1.0, 1e5], dtype=torch.float32).view(3, 1, 1, 1, 1)
+    scales_b = torch.tensor([3e-3, 1.0, 7e4], dtype=torch.float32).view(3, 1, 1, 1, 1)
+    cx3 = cx1.repeat(3, 1, 1, 1, 1) * scales_A
+    cy3 = cy1.repeat(3, 1, 1, 1, 1) * scales_A
+    cz3 = cz1.repeat(3, 1, 1, 1, 1) * scales_A
+    d3 = d1.repeat(3, 1, 1, 1, 1) * scales_A
+    a3 = a1.repeat(3, 1, 1, 1, 1)
+    b_base = torch.randn_like(a1) * a1
+    b3 = b_base.repeat(3, 1, 1, 1, 1) * scales_b
+
+    model = OpCondLinearMG(c0=8, c1=16, c2=24, n_smooth=1).eval()
+    with torch.no_grad():
+        x3 = _solve_congruence_graph_body(
+            model, cx3, cy3, cz3, d3, b3, torch.zeros_like(b3), a3,
+            n_iters=4, amp_dtype=None, use_warm_start=False,
+        )
+        # Exact solution scales as scales_b / scales_A across all 3 batch elements!
+        expected_ratio = scales_b / scales_A
+        x_normed = x3 / expected_ratio
+        rel_01 = float((x_normed[0] - x_normed[1]).norm() / x_normed[1].norm().clamp_min(1e-12))
+        rel_21 = float((x_normed[2] - x_normed[1]).norm() / x_normed[1].norm().clamp_min(1e-12))
+        assert rel_01 < 1e-4 and rel_21 < 1e-4, f"B=3 congruence scaling broke: {rel_01:.2e}, {rel_21:.2e}"
+
+        # Residual must strictly shrink for all 3 independent batch components
+        for bi in range(3):
+            ap_i = apply_gfm_poisson_3d(x3[bi:bi+1], cx3[bi:bi+1], cy3[bi:bi+1], cz3[bi:bi+1], d3[bi:bi+1], a3[bi:bi+1])
+            rel_i = float((b3[bi:bi+1] - ap_i).norm() / b3[bi:bi+1].norm())
+            assert rel_i < 0.70, f"Batch item {bi} residual too large: {rel_i:.3e}"
+
+    # Verify assemble_viscous_brinkman_batch_gpu builds strictly SPD batched B=3 operator
+    nx, ny, nz = 24, 16, 24
+    rho_c = torch.full((nx, ny, nz), 4420.0, dtype=torch.float64)
+    mu_c = torch.full((nx, ny, nz), 0.005, dtype=torch.float64)
+    mu_c[:, :, 16:] = 0.0  # void above z=16
+    n0 = (nx - 1) * ny * nz
+    n1 = nx * (ny - 1) * nz
+    n2 = nx * ny * (nz - 1)
+    idx0 = torch.arange(0, n0, dtype=torch.long)
+    idx1 = torch.arange(n0, n0 + n1, dtype=torch.long)
+    idx2 = torch.arange(n0 + n1, n0 + n1 + n2, dtype=torch.long)
+    u_f = torch.zeros(n0 + n1 + n2, dtype=torch.float64)
+    drag_f = torch.zeros(n0 + n1 + n2, dtype=torch.float64)
+    u_f[idx2.view(nx, ny, nz - 1)[8:16, 0:6, 8:15].reshape(-1)] = 2.5
+    drag_f[idx2.view(nx, ny, nz - 1)[:, :, :8].reshape(-1)] = 1e8
+
+    pack = assemble_viscous_brinkman_batch_gpu(
+        rho_c, mu_c, u_f, drag_f, (idx0, idx1, idx2),
+        dt=100e-9, dx=4e-6, has_drag=True, free_top=False, half_y=True,
+    )
+    assert not pack["empty"]
+    assert pack["cx"].shape[0] == 3
+    # Verify exact SPD symmetry for all 3 axes!
+    for axis in range(3):
+        xa = torch.randn_like(pack["act"][axis:axis+1]) * pack["act"][axis:axis+1]
+        ya = torch.randn_like(pack["act"][axis:axis+1]) * pack["act"][axis:axis+1]
+        axa = apply_gfm_poisson_3d(xa, pack["cx"][axis:axis+1], pack["cy"][axis:axis+1], pack["cz"][axis:axis+1], pack["diag"][axis:axis+1], pack["act"][axis:axis+1])
+        aya = apply_gfm_poisson_3d(ya, pack["cx"][axis:axis+1], pack["cy"][axis:axis+1], pack["cz"][axis:axis+1], pack["diag"][axis:axis+1], pack["act"][axis:axis+1])
+        sym = abs(float((xa * aya).sum() - (ya * axa).sum())) / max(float((xa * axa).sum().abs()), 1e-12)
+        assert sym < 1e-5, f"Assembled viscous axis {axis} broke symmetry: {sym}"
+        assert float((xa * axa).sum()) > 0.0
