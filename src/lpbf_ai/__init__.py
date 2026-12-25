@@ -58,6 +58,12 @@ from .neural_piso import (
     NeuralPoissonProjectorHook,
     NeuralPoissonStats,
 )
+from .fast_neural_piso import (
+    CUDAGraphNeuralPoissonRunner,
+    FastNeuralPISOEngine,
+    FastNeuralPoissonHook,
+    apply_gfm_poisson_3d_inplace,
+)
 from .physics_losses import OSGeoTransolverLoss
 from .hybrid_rollout import HybridSingleTrackSolver, WarpCFDEscalator
 
@@ -88,6 +94,10 @@ __all__ = [
     "NeuralPISOSolver",
     "NeuralPoissonProjectorHook",
     "NeuralPoissonStats",
+    "CUDAGraphNeuralPoissonRunner",
+    "FastNeuralPISOEngine",
+    "FastNeuralPoissonHook",
+    "apply_gfm_poisson_3d_inplace",
     "NeuralNSSolver",
     "build_local_ns_features_torch",
     "build_universal_ns_cond",

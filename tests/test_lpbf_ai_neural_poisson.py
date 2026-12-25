@@ -21,6 +21,12 @@ from lpbf_ai.neural_piso import (
     _compute_tight_bbox,
     _solve_mixed_precision_neural_fcg,
 )
+from lpbf_ai.fast_neural_piso import (
+    CUDAGraphNeuralPoissonRunner,
+    _compute_bucket_bbox,
+    _solve_graph_body,
+    apply_gfm_poisson_3d_inplace,
+)
 
 
 def _make_synthetic_gfm_system(B: int = 1, Nx: int = 16, Ny: int = 12, Nz: int = 20):
@@ -191,3 +197,45 @@ def test_projector_hook_clean_attach_detach_restoration():
     assert proj._build_mg_levels_from_outer() == "orig_mg"
     assert proj.precondition() == "orig_precond"
     assert proj.iteration() == "orig_iter"
+
+
+def test_fast_inplace_operator_bucket_bbox_and_branchless_solve():
+    """Verify inplace 7-pt operator matches reference, bucket bbox encloses all active cells, and branchless solve matches."""
+    torch.manual_seed(19)
+    cx, cy, cz, diag, active = _make_synthetic_gfm_system(B=1, Nx=24, Ny=16, Nz=24)
+    p = torch.randn_like(active) * active
+
+    ap_ref = apply_gfm_poisson_3d(p, cx, cy, cz, diag, active)
+    ap_fast = apply_gfm_poisson_3d_inplace(p, cx, cy, cz, diag, active)
+    rel_diff = float((ap_ref - ap_fast).abs().max().item()) / max(float(ap_ref.abs().max().item()), 1.0)
+    assert rel_diff < 1e-6, f"In-place 7-pt operator diverged from reference: rel_diff={rel_diff:.3e}"
+
+    # Bucket bbox quantization test (1-sync GPU metadata + zero active cell leak!)
+    act_big = torch.zeros((72, 28, 92), dtype=torch.bool)
+    act_big[26:41, 0:7, 50:67] = True
+    bbox = _compute_bucket_bbox(act_big, half_y=True, margin=4, bucket_mult=8, min_shape=(24, 16, 24))
+    assert bbox is not None
+    x0, x1, y0, y1, z0, z1 = bbox
+    assert y0 == 0
+    assert (x1 - x0) % 8 == 0 and (y1 - y0) % 4 == 0 and (z1 - z0) % 8 == 0
+    inside = torch.zeros_like(act_big)
+    inside[x0:x1, y0:y1, z0:z1] = True
+    assert not bool((act_big & ~inside).any().item()), "Active cell escaped bucket bbox!"
+
+    # Branchless solve body (both cold-start and warm-start) must reduce residual monotonically!
+    model = OpCondLinearMG(c0=8, c1=16, c2=24, n_smooth=1).eval()
+    b = torch.randn_like(active) * active
+    with torch.no_grad():
+        p_cold = _solve_graph_body(
+            model, cx, cy, cz, diag, b, torch.zeros_like(b), active,
+            n_iters=3, amp_dtype=None, use_warm_start=False,
+        )
+        r_cold = float((b - apply_gfm_poisson_3d(p_cold, cx, cy, cz, diag, active)).norm() / b.norm())
+        assert r_cold < 0.85, f"Branchless cold-start failed to reduce residual: {r_cold:.3e}"
+        # Warm-starting from p_cold must reduce residual strictly further!
+        p_warm = _solve_graph_body(
+            model, cx, cy, cz, diag, b, p_cold, active,
+            n_iters=3, amp_dtype=None, use_warm_start=True,
+        )
+        r_warm = float((b - apply_gfm_poisson_3d(p_warm, cx, cy, cz, diag, active)).norm() / b.norm())
+        assert r_warm < r_cold, f"Branchless warm-start failed to improve residual: {r_warm:.3e} vs {r_cold:.3e}"
