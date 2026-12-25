@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 
+import numpy as np
 import torch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +33,12 @@ from lpbf_ai.fast_neural_piso import (
     _compute_bucket_bbox,
     _solve_graph_body,
     apply_gfm_poisson_3d_inplace,
+)
+from lpbf_ai.long_horizon_distill import (
+    HardOperatorBuffer,
+    compute_long_horizon_telemetry,
+    distill_hard_operators_self_supervised,
+    sample_long_horizon_synthetic_rhs,
 )
 from lpbf_ai.unified_neural_piso import (
     _solve_congruence_graph_body,
@@ -364,3 +371,95 @@ def test_galerkin_coarsening_exact_variational_identity_and_v5_theorems():
         _, c_jac = jacobi_pcg_baseline(r1, cx, cy, cz, diag, active, rtol=1e-6, max_iters=120)
         assert c_fcg[-1] <= 1e-6, f"Untrained v5 FCG did not converge: {c_fcg[-1]:.3e}"
         assert len(c_fcg) * 2 < len(c_jac), f"Untrained v5 FCG ({len(c_fcg)-1}) should be >2x faster than Jacobi ({len(c_jac)-1})!"
+
+
+def test_hard_operator_buffer_and_zero_gt_distillation(tmp_path):
+    """Verify Zero-GT HardOperatorBuffer, synthetic RHS consistency, and variable-shape distillation."""
+    torch.manual_seed(51)
+    buf = HardOperatorBuffer(max_ops=3, collect_thr=1e-4, min_solve_gap=1, periodic_stride=0)
+
+    # Feed 4 variable-shape congruence-normalized operators (1 easy + 3 hard + 1 even harder to test eviction)
+    shapes = [(16, 12, 16), (20, 12, 16), (16, 16, 20), (24, 12, 16), (20, 16, 20)]
+    pre_rels = [2e-5, 3e-4, 8e-4, 5e-4, 2e-3]
+    for shp, pr in zip(shapes, pre_rels):
+        cx, cy, cz, diag, act = _make_synthetic_gfm_system(B=1, Nx=shp[0], Ny=shp[1], Nz=shp[2])
+        inv_sd = torch.where(act > 0.5, diag.clamp_min(1e-12).rsqrt(), torch.zeros_like(diag))
+        cx_t = cx * inv_sd[:, :, :-1] * inv_sd[:, :, 1:]
+        cy_t = cy * inv_sd[:, :, :, :-1] * inv_sd[:, :, :, 1:]
+        cz_t = cz * inv_sd[:, :, :, :, :-1] * inv_sd[:, :, :, :, 1:]
+        buf.observe(
+            pre_guard_rel=pr,
+            post_guard_rel=min(pr, 8e-5),
+            extra_fcg_iters=1 if pr > 1e-4 else 0,
+            cx_t=cx_t, cy_t=cy_t, cz_t=cz_t, act_t=act,
+        )
+
+    assert buf.n_seen == 5
+    assert buf.n_guard_triggers == 4
+    assert len(buf.records) == 3
+    # Priority eviction must keep the 3 hardest residuals (2e-3, 8e-4, 5e-4), evicting 3e-4!
+    kept = sorted([r.pre_guard_rel for r in buf.records])
+    assert kept[0] >= 4.9e-4 and kept[-1] >= 1.9e-3
+
+    # Save / load round-trip
+    save_p = tmp_path / "hard_ops.pt"
+    buf.save(save_p)
+    buf2 = HardOperatorBuffer.load(save_p)
+    assert len(buf2.records) == 3
+    assert buf2.records[0].shape == buf.records[0].shape
+
+    # Verify exact b_syn == A_tilde x_syn consistency
+    rec0 = buf2.records[0]
+    cx0 = torch.from_numpy(rec0.cx)[None, None]
+    cy0 = torch.from_numpy(rec0.cy)[None, None]
+    cz0 = torch.from_numpy(rec0.cz)[None, None]
+    act0 = torch.from_numpy(rec0.active)[None, None]
+    d0 = torch.ones_like(act0)
+    b_syn, x_syn = sample_long_horizon_synthetic_rhs(cx0, cy0, cz0, d0, act0)
+    ax_syn = apply_gfm_poisson_3d(x_syn, cx0, cy0, cz0, d0, act0)
+    rel_rhs = float((b_syn - ax_syn).norm() / b_syn.norm().clamp_min(1e-12))
+    assert rel_rhs < 1e-5, f"Synthetic RHS inconsistency: {rel_rhs:.3e}"
+
+    # Verify variable-shape Zero-GT self-supervised distillation strictly lowers K=3 residual
+    model = OpCondLinearMGv5(c0=8, c1=12, c2=16, c3=24, n_smooth=1, n_coarse_iters=6)
+    res = distill_hard_operators_self_supervised(
+        model, buf2.records, steps=10, accum_steps=2, k_train=3, lr=2e-3,
+        anchor_lambda=1e-4, seed=7, verbose=False,
+    )
+    assert res["after"]["mean_rel_k3"] < res["before"]["mean_rel_k3"], (
+        f"Zero-GT distillation failed to reduce residual: "
+        f"{res['before']['mean_rel_k3']:.3e} -> {res['after']['mean_rel_k3']:.3e}"
+    )
+
+
+def test_long_horizon_pore_and_spatter_telemetry():
+    """Verify exact 3D connected-component trapped keyhole pore & spatter droplet detection."""
+    nx, ny, nz = 24, 12, 32
+    n_metal = 20
+    dx_um = 4.0
+    phi = np.zeros((nx, ny, nz), dtype=np.float32)
+    T = np.full((nx, ny, nz), 300.0, dtype=np.float32)
+
+    # Solid substrate below n_metal
+    phi[:, :, :n_metal] = 1.0
+    # Melt pool around center
+    phi[8:16, 0:6, 10:n_metal] = 1.0
+    T[8:16, 0:6, 10:n_metal] = 2400.0
+
+    # Open keyhole cavity connected to top atmosphere (z = 14..nz-1, depth = (20-14)*4 = 24 um)
+    phi[11:13, 0:2, 14:n_metal] = 0.0
+
+    # Detached trapped sub-surface keyhole pore (2x2x2 = 8 voxels touching y=0 symmetry plane -> 2x mirrored = 16 voxels!)
+    phi[6:8, 0:2, 10:12] = 0.0
+
+    # Detached hot liquid spatter droplet floating above substrate (2x1x2 = 4 voxels at y=3, NOT touching y=0!)
+    phi[18:20, 3:4, 24:26] = 1.0
+    T[18:20, 3:4, 24:26] = 2500.0
+
+    tele = compute_long_horizon_telemetry(phi, T, dx_um=dx_um, n_metal=n_metal, T_liq=1928.0, half_y=True, eta_eff=0.81)
+    assert tele["trapped_pore_count"] == 1, f"Expected 1 trapped pore, got {tele['trapped_pore_count']}"
+    assert abs(tele["trapped_pore_vol_um3"] - 16.0 * (dx_um ** 3)) < 1e-3
+    assert abs(tele["deepest_pore_depth_um"] - (n_metal - 10) * dx_um) < 1e-3
+    assert tele["spatter_droplet_count"] == 1, f"Expected 1 spatter droplet, got {tele['spatter_droplet_count']}"
+    assert abs(tele["spatter_vol_um3"] - 4.0 * (dx_um ** 3)) < 1e-3
+    assert abs(tele["eta_eff"] - 0.81) < 1e-6

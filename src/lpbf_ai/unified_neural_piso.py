@@ -25,6 +25,7 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 try:
     import warp as wp
@@ -84,6 +85,7 @@ from .fast_warp_transport import (
     _f64_cast_to_f32_kernel,
 )
 from .hybrid_rollout import WarpCFDEscalator, compute_melt_and_keyhole_metrics
+from .long_horizon_distill import HardOperatorBuffer, compute_long_horizon_telemetry
 from .neural_piso import NeuralPoissonStats
 from .neural_poisson import OpCondLinearMG, apply_gfm_poisson_3d, build_matrix_stencil_features
 from .neural_poisson_v5 import OpCondLinearMGv5
@@ -737,12 +739,16 @@ class CongruenceCUDAGraphRunner:
         res_guard_tol: float | None = None,
         res_guard_max_fcg: int = 4,
         stats: NeuralPoissonStats | None = None,
+        hard_op_collector: HardOperatorBuffer | None = None,
+        op_tag: str = "pressure",
     ) -> float:
         """Solve Warp GFM Pressure projector zero-copy in universal D^{-1/2} A D^{-1/2} space.
 
         If `res_guard_tol` is set (e.g. `1e-4`), monitors exact FP64 residual after the fast
         CUDA-Graph solve and automatically runs up to `res_guard_max_fcg` FP64-outer Unified
         Neural-FCG correction iterations whenever a stiff collapse/pinch-off spike exceeds tol!
+        If `hard_op_collector` is attached, records pre/post-guard residuals and harvests compact
+        congruence-normalized sparse matrices (ZERO GT needed!) for self-supervised distillation.
         """
         t0 = time.perf_counter()
         nx, ny, nz = proj.fine_shape
@@ -786,8 +792,10 @@ class CongruenceCUDAGraphRunner:
         p64 = p_sol.double()
         extra_iters = 0
         true_rel = 0.0
+        pre_guard_rel = 0.0
+        cx_t = cy_t = cz_t = act_f = None
 
-        if audit_residual or (res_guard_tol is not None):
+        if audit_residual or (res_guard_tol is not None) or (hard_op_collector is not None):
             cx64 = cx_full[x0 : x1 - 1, y0:y1, z0:z1].unsqueeze(0).unsqueeze(0)
             cy64 = cy_full[x0:x1, y0 : y1 - 1, z0:z1].unsqueeze(0).unsqueeze(0)
             cz64 = cz_full[x0:x1, y0:y1, z0 : z1 - 1].unsqueeze(0).unsqueeze(0)
@@ -798,8 +806,24 @@ class CongruenceCUDAGraphRunner:
             if bn > 1e-30:
                 r64 = (b64 - apply_gfm_poisson_3d(p64 * act64, cx64, cy64, cz64, d64, act64)) * act64
                 true_rel = float(torch.linalg.vector_norm(r64).item()) / bn
-                # Residual-Gated Safety Fuse: automatic FP64-outer Unified Neural-FCG polishing!
-                if res_guard_tol is not None and true_rel > float(res_guard_tol) and res_guard_max_fcg > 0:
+                pre_guard_rel = true_rel
+
+                need_guard = (
+                    res_guard_tol is not None
+                    and true_rel > float(res_guard_tol)
+                    and res_guard_max_fcg > 0
+                )
+                need_collect = (
+                    hard_op_collector is not None
+                    and (
+                        pre_guard_rel > hard_op_collector.collect_thr
+                        or (
+                            hard_op_collector.periodic_stride > 0
+                            and (hard_op_collector.n_seen % hard_op_collector.periodic_stride == 0)
+                        )
+                    )
+                )
+                if need_guard or need_collect:
                     d_max = float((d64 * act64).amax().item())
                     inv_dm = 1.0 / max(d_max, 1e-30)
                     ds64 = torch.where(act64 > 0.5, (d64 * inv_dm).clamp_min(1e-24), torch.ones_like(d64))
@@ -807,8 +831,11 @@ class CongruenceCUDAGraphRunner:
                     cx_t = (cx64 * inv_dm * inv_sd[:, :, :-1] * inv_sd[:, :, 1:]).float()
                     cy_t = (cy64 * inv_dm * inv_sd[:, :, :, :-1] * inv_sd[:, :, :, 1:]).float()
                     cz_t = (cz64 * inv_dm * inv_sd[:, :, :, :, :-1] * inv_sd[:, :, :, :, 1:]).float()
-                    d_t = torch.ones_like(cx_t[:, :, :1, :1, :1]).expand_as(ds64).float()
                     act_f = act64.float()
+
+                # Residual-Gated Safety Fuse: automatic FP64-outer Unified Neural-FCG polishing!
+                if need_guard:
+                    d_t = torch.ones_like(cx_t[:, :, :1, :1, :1]).expand_as(ds64).float()
                     ctx_f = self.model.encode_operator(cx_t, cy_t, cz_t, d_t, act_f)
                     d_hist, ad_hist, dad_hist = [], [], []
                     for _ in range(int(res_guard_max_fcg)):
@@ -834,6 +861,18 @@ class CongruenceCUDAGraphRunner:
                         extra_iters += 1
                         true_rel = float(torch.linalg.vector_norm(r64).item()) / bn
                         d_hist.append(d_dir); ad_hist.append(ad); dad_hist.append(dad)
+
+                if hard_op_collector is not None:
+                    hard_op_collector.observe(
+                        pre_guard_rel=pre_guard_rel,
+                        post_guard_rel=true_rel,
+                        extra_fcg_iters=extra_iters,
+                        cx_t=cx_t,
+                        cy_t=cy_t,
+                        cz_t=cz_t,
+                        act_t=act_f,
+                        tag=op_tag,
+                    )
 
         x_full.zero_()
         x_full[x0:x1, y0:y1, z0:z1].copy_(p64[0, 0])
@@ -861,16 +900,21 @@ class _UnifiedProjectorHook:
         stats: NeuralPoissonStats,
         audit_residual: bool = False,
         res_guard_tol: float | None = None,
+        remap_guard_tol: float | None = None,
         res_guard_max_fcg: int = 4,
+        hard_op_collector: HardOperatorBuffer | None = None,
     ):
         self.proj = proj
         self.runner = runner
         self.stats = stats
         self.audit_residual = audit_residual
         self.res_guard_tol = res_guard_tol
+        self.remap_guard_tol = remap_guard_tol
         self.res_guard_max_fcg = int(res_guard_max_fcg)
+        self.hard_op_collector = hard_op_collector
         self.n_iters = 3
         self.warm_start = True
+        self.op_tag = "pressure_main"
         self._saved: dict[str, Any] = {}
         self._attached = False
 
@@ -907,12 +951,15 @@ class _UnifiedProjectorHook:
         return None
 
     def _iteration(self):
+        tol = self.remap_guard_tol if (self.op_tag == "pressure_remap" and self.remap_guard_tol is not None) else self.res_guard_tol
         self.runner.solve_warp_projector(
             self.proj, n_iters=self.n_iters, warm_start=self.warm_start,
             audit_residual=self.audit_residual,
-            res_guard_tol=self.res_guard_tol,
+            res_guard_tol=tol,
             res_guard_max_fcg=self.res_guard_max_fcg,
             stats=self.stats,
+            hard_op_collector=self.hard_op_collector,
+            op_tag=self.op_tag,
         )
 
 
@@ -951,8 +998,13 @@ class UnifiedNeuralPISOEngine:
         use_cuda_graph: bool = True,
         audit_residual: bool = False,
         res_guard_tol: float | None = None,
+        remap_guard_tol: float | None = None,
         res_guard_max_fcg: int = 4,
         use_wls_myc_vof: bool = True,
+        hard_op_collector: HardOperatorBuffer | None = None,
+        use_active_zone: bool = False,
+        active_zone_pad_x: int = 12,
+        far_field_stride: int = 8,
     ):
         self.model = model.eval()
         self.shape = tuple(int(v) for v in shape)
@@ -969,8 +1021,15 @@ class UnifiedNeuralPISOEngine:
         self.ray_stride = max(1, int(ray_stride))
         self.audit_residual = bool(audit_residual)
         self.res_guard_tol = res_guard_tol
+        self.remap_guard_tol = remap_guard_tol
         self.res_guard_max_fcg = int(res_guard_max_fcg)
         self.use_wls_myc_vof = bool(use_wls_myc_vof)
+        self.hard_op_collector = hard_op_collector
+        self.use_active_zone = bool(use_active_zone)
+        self.active_zone_pad_x = max(6, int(active_zone_pad_x))
+        self.far_field_stride = max(1, int(far_field_stride))
+        self._dt_ff_accum: float = 0.0
+        self._az_fracs: list[float] = []
 
         flow_cfg = CoupledLPBFConfig(
             rho_liquid=float(material.rho_s),
@@ -1143,6 +1202,102 @@ class UnifiedNeuralPISOEngine:
         visc_stats.solve_ms_list.append(solve_ms)
         visc_stats.bbox_voxels_list.append(int(bx * by * bz))
 
+    @torch.no_grad()
+    def _compute_active_x_slab(self, st: Any, beam_x_m: float) -> tuple[int, int]:
+        """Compute zero-copy contiguous X-slab `[x0, x1)` enclosing all hot & moving cells."""
+        nx, ny, nz = self.nx, self.ny, self.nz
+        if (not self.use_active_zone) or nx <= 32:
+            return 0, nx
+        ft = self.ft
+        t_thr = float(self.material.T_sol) - 450.0
+        hot_x = ft.T_t.amax(dim=(1, 2)) > t_thr
+        ux_t64 = wp.to_torch(st.ux).view(nx + 1, ny, nz)
+        uy_t64 = wp.to_torch(st.uy).view(nx, ny + 1, nz)
+        uz_t64 = wp.to_torch(st.uz).view(nx, ny, nz + 1)
+        vel_x = (
+            (ux_t64[:-1].abs().amax(dim=(1, 2)) > 1e-6)
+            | (ux_t64[1:].abs().amax(dim=(1, 2)) > 1e-6)
+            | (uy_t64.abs().amax(dim=(1, 2)) > 1e-6)
+            | (uz_t64.abs().amax(dim=(1, 2)) > 1e-6)
+        )
+        mask_x = hot_x | vel_x
+        b_ix = int(round(float(beam_x_m) / self.dx))
+        bx_lo = max(0, b_ix - 10)
+        bx_hi = min(nx - 1, b_ix + 10)
+        idx = torch.nonzero(mask_x, as_tuple=False).view(-1)
+        if idx.numel() > 0:
+            x0 = min(bx_lo, int(idx[0].item()))
+            x1 = max(bx_hi, int(idx[-1].item())) + 1
+        else:
+            x0, x1 = bx_lo, bx_hi + 1
+        x0 = max(0, x0 - self.active_zone_pad_x)
+        x1 = min(nx, x1 + self.active_zone_pad_x)
+        if (x1 - x0) >= int(0.85 * nx):
+            return 0, nx
+        return x0, x1
+
+    @torch.no_grad()
+    def _flush_far_field_conduction_gpu(self, st: Any, x0: int, x1: int, dt_ff: float) -> None:
+        """GPU explicit solid-metal thermal conduction strictly outside `[x0, x1)` (<0.1 ms)."""
+        if dt_ff <= 1e-15 or (x0 <= 0 and x1 >= self.nx):
+            return
+        ft = self.ft
+        nx, ny, nz = self.nx, self.ny, self.nz
+        dx = self.dx
+        rho = float(self.material.rho_s)
+        # Solid TC4 diffusivity outside active zone (T < T_sol - 450 K)
+        k_solid_max = float(np.interp(float(self.material.T_sol), self.material.T_nodes, self.material.k_nodes))
+        cp_min = float(np.min(self.material.cp_nodes))
+        alpha_max = max(k_solid_max / max(rho * cp_min, 1.0), 1e-7)
+        dt_stable = 0.13 * (dx * dx) / alpha_max
+        n_sub = min(16, max(1, int(math.ceil(dt_ff / dt_stable))))
+        dt_sub = float(dt_ff) / float(n_sub)
+        inv_dx2 = 1.0 / (dx * dx)
+
+        T = ft.T_t[None, None]
+        metal = (ft.phi_t > 0.5).to(torch.float32)[None, None]
+        outer = torch.ones((1, 1, nx, 1, 1), dtype=torch.bool, device=T.device)
+        outer[:, :, x0:x1, :, :] = False
+        outer_m = outer & (metal > 0.5)
+        if not bool(outer_m.any().item()):
+            return
+
+        # Linear TC4 solid conductivity approximation (k ~ 7.0 + 0.0145*(T-300), cp ~ 546 + 0.14*(T-300))
+        dT = (T - 300.0).clamp(0.0, 2000.0)
+        k_eff = (7.0 + 0.0135 * dT).clamp(5.0, k_solid_max)
+        cp_eff = (546.0 + 0.13 * dT).clamp(cp_min, 950.0)
+        alpha_dt = (k_eff / (rho * cp_eff)) * (dt_sub * inv_dx2)
+
+        T_cur = T
+        for _ in range(n_sub):
+            Tp = F.pad(T_cur, (1, 1, 1, 1, 1, 1), mode="replicate")
+            mp = F.pad(metal, (1, 1, 1, 1, 1, 1), mode="constant", value=0.0)
+            lap = (
+                mp[:, :, :-2, 1:-1, 1:-1] * (Tp[:, :, :-2, 1:-1, 1:-1] - T_cur)
+                + mp[:, :, 2:, 1:-1, 1:-1] * (Tp[:, :, 2:, 1:-1, 1:-1] - T_cur)
+                + mp[:, :, 1:-1, :-2, 1:-1] * (Tp[:, :, 1:-1, :-2, 1:-1] - T_cur)
+                + mp[:, :, 1:-1, 2:, 1:-1] * (Tp[:, :, 1:-1, 2:, 1:-1] - T_cur)
+                + mp[:, :, 1:-1, 1:-1, :-2] * (Tp[:, :, 1:-1, 1:-1, :-2] - T_cur)
+                + mp[:, :, 1:-1, 1:-1, 2:] * (Tp[:, :, 1:-1, 1:-1, 2:] - T_cur)
+            ) * metal
+            T_nxt = torch.clamp(T_cur + alpha_dt * lap, min=float(ft.T_amb), max=6000.0)
+            T_nxt[:, :, :, :, 0] = torch.where(
+                outer_m[:, :, :, :, 0],
+                torch.clamp(T_cur[:, :, :, :, 0] + 2.0 * alpha_dt[:, :, :, :, 0] * (float(ft.T_amb) - T_cur[:, :, :, :, 0]), min=float(ft.T_amb)),
+                T_nxt[:, :, :, :, 0],
+            )
+            T_cur = torch.where(outer_m, T_nxt, T_cur)
+
+        ft.T_t.copy_(T_cur[0, 0])
+        # Sync updated outer T back to FP64 Warp state
+        T_w = wp.from_torch(ft.T_t.view(-1))
+        yz = ny * nz
+        if x0 > 0:
+            wp.launch(_f32_cast_to_f64_kernel, dim=x0 * yz, inputs=[T_w[: x0 * yz], st.T[: x0 * yz], x0 * yz], device=_DEV)
+        if x1 < nx:
+            rem = (nx - x1) * yz
+            wp.launch(_f32_cast_to_f64_kernel, dim=rem, inputs=[T_w[x1 * yz :], st.T[x1 * yz :], rem], device=_DEV)
+
     def _step_unified(
         self,
         st: Any,
@@ -1293,6 +1448,7 @@ class UnifiedNeuralPISOEngine:
         # Stage 3B: 100% UNIFIED NEURAL GFM PRESSURE PROJECTION (do_viscous=False, ZERO MG / ZERO PCG!)
         hook.n_iters = self.k_main
         hook.warm_start = True
+        hook.op_tag = "pressure_main"
         run_fused_visc_mg_device(
             st.proj, st.mc, st.geom, dt,
             cfg.rho_liquid, cfg.rho_gas, cfg.mu_liquid, cfg.sigma,
@@ -1313,115 +1469,185 @@ class UnifiedNeuralPISOEngine:
         t3 = time.perf_counter()
         timings["projection_neural"] = timings.get("projection_neural", 0.0) + (t3 - t2b)
 
-        # Stage 4: Exact FP32 WY PLIC VOF + Split MAC Momentum Advection
-        wp.launch(_f64_cast_to_f32_kernel, dim=st.ux.size, inputs=[st.ux, ux_w, st.ux.size], device=_DEV)
-        wp.launch(_f64_cast_to_f32_kernel, dim=st.uy.size, inputs=[st.uy, uy_w, st.uy.size], device=_DEV)
-        wp.launch(_f64_cast_to_f32_kernel, dim=st.uz.size, inputs=[st.uz, uz_w, st.uz.size], device=_DEV)
+        # Active-Zone X-Slab Slicing (zero-copy contiguous views for O(L_pool) VOF + Thermal scaling!)
+        x0, x1 = self._compute_active_x_slab(st, float(beam_xy[0]))
+        is_slab = (x0 > 0) or (x1 < nx)
+        nx_s = x1 - x0
+        yz = ny * nz
+        nc_s = nx_s * yz
+        self._az_fracs.append(float(nx_s) / float(nx))
+
+        if is_slab:
+            c0, c1 = x0 * yz, x1 * yz
+            ux0, ux1 = x0 * yz, (x1 + 1) * yz
+            uy0, uy1 = x0 * (ny + 1) * nz, x1 * (ny + 1) * nz
+            uz0, uz1 = x0 * ny * (nz + 1), x1 * ny * (nz + 1)
+            fn_s = ((nx_s + 1) * yz, nx_s * (ny + 1) * nz, nx_s * ny * (nz + 1))
+
+            phi_s = phi_w[c0:c1]
+            T_s = T_w[c0:c1]
+            fl_s = fl_w[c0:c1]
+            ux_s = ux_w[ux0:ux1]
+            uy_s = uy_w[uy0:uy1]
+            uz_s = uz_w[uz0:uz1]
+            st_phi_s = st.phi[c0:c1]
+            st_T_s = st.T[c0:c1]
+            st_fl_s = st.fl[c0:c1]
+            st_ux_s = st.ux[ux0:ux1]
+            st_uy_s = st.uy[uy0:uy1]
+            st_uz_s = st.uz[uz0:uz1]
+            carry_s = self._carry_f32[c0:c1]
+            tr_ux_s = self._tr_ux[ux0:ux1]
+            tr_uy_s = self._tr_uy[uy0:uy1]
+            tr_uz_s = self._tr_uz[uz0:uz1]
+            mass_s = self._mass_f32[:nc_s]
+            phi_prev_s = ft._phi_prev[:nc_s]
+            c_ref_s = ft._c_ref[:nc_s]
+            phi_a_s = ft._phi_a[:nc_s]
+            phi_b_s = ft._phi_b[:nc_s]
+            nrm_s = ft._nrm[3 * c0 : 3 * c1]
+            alpha_s = ft._alpha[c0:c1]
+            area_s = ft._area[c0:c1]
+            q_s = ft._q_f32[c0:c1]
+            E_a_s = ft._E_a[:nc_s]
+            E_b_s = ft._E_b[:nc_s]
+            k_c_s = ft._k_c[:nc_s]
+            T_a_s = ft._T_a[:nc_s]
+            Hm_s = ft._Hm[:nc_s]
+            Hg_s = ft._Hg[:nc_s]
+            cfl_s = (ft._cfl[0][: fn_s[0]], ft._cfl[1][: fn_s[1]], ft._cfl[2][: fn_s[2]])
+        else:
+            fn_s = ft._fn
+            phi_s, T_s, fl_s = phi_w, T_w, fl_w
+            ux_s, uy_s, uz_s = ux_w, uy_w, uz_w
+            st_phi_s, st_T_s, st_fl_s = st.phi, st.T, st.fl
+            st_ux_s, st_uy_s, st_uz_s = st.ux, st.uy, st.uz
+            carry_s = self._carry_f32
+            tr_ux_s, tr_uy_s, tr_uz_s = self._tr_ux, self._tr_uy, self._tr_uz
+            mass_s = self._mass_f32
+            phi_prev_s, c_ref_s = ft._phi_prev, ft._c_ref
+            phi_a_s, phi_b_s = ft._phi_a, ft._phi_b
+            nrm_s, alpha_s, area_s, q_s = ft._nrm, ft._alpha, ft._area, ft._q_f32
+            E_a_s, E_b_s, k_c_s, T_a_s = ft._E_a, ft._E_b, ft._k_c, ft._T_a
+            Hm_s, Hg_s = ft._Hm, ft._Hg
+            cfl_s = (ft._cfl[0], ft._cfl[1], ft._cfl[2])
+
+        # Stage 4: Exact FP32 WY PLIC VOF + Split MAC Momentum Advection (full or active X-slab!)
+        wp.launch(_f64_cast_to_f32_kernel, dim=fn_s[0], inputs=[st_ux_s, ux_s, fn_s[0]], device=_DEV)
+        wp.launch(_f64_cast_to_f32_kernel, dim=fn_s[1], inputs=[st_uy_s, uy_s, fn_s[1]], device=_DEV)
+        wp.launch(_f64_cast_to_f32_kernel, dim=fn_s[2], inputs=[st_uz_s, uz_s, fn_s[2]], device=_DEV)
 
         wp.launch(
-            _f32_void_cell_vel_kernel, dim=nc,
-            inputs=[phi_w, ux_w, uy_w, uz_w, self._carry_f32, ny, nz, wp.float32(void_thr)],
+            _f32_void_cell_vel_kernel, dim=nc_s,
+            inputs=[phi_s, ux_s, uy_s, uz_s, carry_s, ny, nz, wp.float32(void_thr)],
             device=_DEV,
         )
-        wp.copy(self._tr_ux, ux_w, count=st.ux.size)
-        wp.copy(self._tr_uy, uy_w, count=st.uy.size)
-        wp.copy(self._tr_uz, uz_w, count=st.uz.size)
+        wp.copy(tr_ux_s, ux_s, count=fn_s[0])
+        wp.copy(tr_uy_s, uy_s, count=fn_s[1])
+        wp.copy(tr_uz_s, uz_s, count=fn_s[2])
         wp.launch(
-            _f32_void_transport_faces_kernel, dim=nc,
-            inputs=[phi_w, self._carry_f32, self._tr_ux, self._tr_uy, self._tr_uz,
-                    nx, ny, nz, wp.float32(void_thr)],
+            _f32_void_transport_faces_kernel, dim=nc_s,
+            inputs=[phi_s, carry_s, tr_ux_s, tr_uy_s, tr_uz_s,
+                    nx_s, ny, nz, wp.float32(void_thr)],
             device=_DEV,
         )
-        wp.copy(ux_w, self._tr_ux, count=st.ux.size)
-        wp.copy(uy_w, self._tr_uy, count=st.uy.size)
-        wp.copy(uz_w, self._tr_uz, count=st.uz.size)
+        wp.copy(ux_s, tr_ux_s, count=fn_s[0])
+        wp.copy(uy_s, tr_uy_s, count=fn_s[1])
+        wp.copy(uz_s, tr_uz_s, count=fn_s[2])
 
         self._budget_max.zero_()
         sc = float(dt / dx)
         wp.launch(
-            _f32_volume_budget_kernel, dim=nc,
-            inputs=[self._tr_ux, self._tr_uy, self._tr_uz, self._budget_max,
-                    wp.float32(sc), wp.float32(sc), wp.float32(sc), nx, ny, nz],
+            _f32_volume_budget_kernel, dim=nc_s,
+            inputs=[tr_ux_s, tr_uy_s, tr_uz_s, self._budget_max,
+                    wp.float32(sc), wp.float32(sc), wp.float32(sc), nx_s, ny, nz],
             device=_DEV,
         )
         max_swept = float(wp.to_torch(self._budget_max).item())
         n_vof_sub = min(16, max(1, int(math.ceil(max(2.0 * max_swept, max_swept / 0.25)))))
         dt_vof = float(dt) / float(n_vof_sub)
 
-        wp.copy(ft._phi_prev, phi_w, count=nc)
-        wp.launch(_f32_wy_cref_kernel, dim=nc, inputs=[ft._phi_prev, ft._c_ref, nc], device=_DEV)
+        wp.copy(phi_prev_s, phi_s, count=nc_s)
+        wp.launch(_f32_wy_cref_kernel, dim=nc_s, inputs=[phi_prev_s, c_ref_s, nc_s], device=_DEV)
         ft._ensure_slots(n_vof_sub)
 
-        tr_axes = (self._tr_ux, self._tr_uy, self._tr_uz)
-        vel_axes = (ux_w, uy_w, uz_w)
+        tr_axes = (tr_ux_s, tr_uy_s, tr_uz_s)
+        vel_axes = (ux_s, uy_s, uz_s)
         for ax in range(3):
             wp.launch(
-                _f32_cfl_face_kernel, dim=ft._fn[ax],
-                inputs=[tr_axes[ax], ft._cfl[ax], wp.float32(dt_vof / dx), ax, nx, ny, nz],
+                _f32_cfl_face_kernel, dim=fn_s[ax],
+                inputs=[tr_axes[ax], cfl_s[ax], wp.float32(dt_vof / dx), ax, nx_s, ny, nz],
                 device=_DEV,
             )
 
         records = []
-        p_in = ft._phi_prev
+        p_in = phi_prev_s
         for sub_i in range(n_vof_sub):
             slot = ft._vof_slots[sub_i]
             ao = _WY_ORDERS[ft._wy_counter % 3]
             ft._wy_counter += 1
-            f_axes = (slot["fx"], slot["fy"], slot["fz"])
+            if is_slab:
+                slot_phi = slot["phi"][:nc_s]
+                f_axes = (slot["fx"][: fn_s[0]], slot["fy"][: fn_s[1]], slot["fz"][: fn_s[2]])
+            else:
+                slot_phi = slot["phi"]
+                f_axes = (slot["fx"], slot["fy"], slot["fz"])
 
-            wp.copy(ft._phi_a, p_in, count=nc)
-            pcur = ft._phi_a
-            pout = ft._phi_b
+            wp.copy(phi_a_s, p_in, count=nc_s)
+            pcur = phi_a_s
+            pout = phi_b_s
             for step_idx_ax, ax in enumerate(ao):
                 if not (sub_i == 0 and step_idx_ax == 0):
                     if self.use_wls_myc_vof:
                         wp.launch(
-                            _f32_wls_youngs_normals_and_alpha_kernel, dim=nc,
-                            inputs=[pcur, ft._nrm, ft._alpha, nx, ny, nz, int(mirror_y), wp.float32(void_thr)],
+                            _f32_wls_youngs_normals_and_alpha_kernel, dim=nc_s,
+                            inputs=[pcur, nrm_s, alpha_s, nx_s, ny, nz, int(mirror_y), wp.float32(void_thr)],
                             device=_DEV,
                         )
                     else:
                         wp.launch(
-                            _f32_youngs_normals_and_alpha_kernel, dim=nc,
-                            inputs=[pcur, ft._nrm, ft._alpha, wp.float32(dx), wp.float32(dx), wp.float32(dx),
-                                    nx, ny, nz, int(mirror_y)],
+                            _f32_youngs_normals_and_alpha_kernel, dim=nc_s,
+                            inputs=[pcur, nrm_s, alpha_s, wp.float32(dx), wp.float32(dx), wp.float32(dx),
+                                    nx_s, ny, nz, int(mirror_y)],
                             device=_DEV,
                         )
                 wp.launch(
-                    _f32_plic_flux_kernel, dim=ft._fn[ax],
-                    inputs=[pcur, ft._nrm, ft._alpha, ft._cfl[ax], f_axes[ax], ax, nx, ny, nz],
+                    _f32_plic_flux_kernel, dim=fn_s[ax],
+                    inputs=[pcur, nrm_s, alpha_s, cfl_s[ax], f_axes[ax], ax, nx_s, ny, nz],
                     device=_DEV,
                 )
                 wp.launch(
-                    _f32_limit_flux_kernel, dim=nc,
-                    inputs=[pcur, ft._cfl[ax], f_axes[ax], ax, ny, nz],
+                    _f32_limit_flux_kernel, dim=nc_s,
+                    inputs=[pcur, cfl_s[ax], f_axes[ax], ax, ny, nz],
                     device=_DEV,
                 )
                 wp.launch(
-                    _f32_wy_update_kernel, dim=nc,
-                    inputs=[pcur, f_axes[ax], ft._cfl[ax], ft._c_ref, pout, ax, ny, nz],
+                    _f32_wy_update_kernel, dim=nc_s,
+                    inputs=[pcur, f_axes[ax], cfl_s[ax], c_ref_s, pout, ax, ny, nz],
                     device=_DEV,
                 )
                 pcur, pout = pout, pcur
-            wp.copy(slot["phi"], pcur, count=nc)
-            records.append((slot["phi"], f_axes, ao))
+            wp.copy(slot_phi, pcur, count=nc_s)
+            records.append((slot_phi, f_axes, ao))
 
-            wp.copy(self._mass_f32, p_in, count=nc)
+            wp.copy(mass_s, p_in, count=nc_s)
             for ax in ao:
                 for d_idx, u_comp in enumerate(vel_axes):
+                    n_fc = fn_s[d_idx]
+                    mac_tmp_s = self._mac_tmp_f32[:n_fc] if is_slab else self._mac_tmp_f32
                     wp.launch(
-                        _f32_mac_sweep_kernel, dim=u_comp.size,
-                        inputs=[self._mass_f32, f_axes[ax], u_comp, self._mac_tmp_f32, d_idx, ax, nx, ny, nz],
+                        _f32_mac_sweep_kernel, dim=n_fc,
+                        inputs=[mass_s, f_axes[ax], u_comp, mac_tmp_s, d_idx, ax, nx_s, ny, nz],
                         device=_DEV,
                     )
-                    wp.copy(u_comp, self._mac_tmp_f32, count=u_comp.size)
+                    wp.copy(u_comp, mac_tmp_s, count=n_fc)
                 wp.launch(
-                    _f32_mass_sweep_kernel, dim=nc,
-                    inputs=[self._mass_f32, f_axes[ax], ax, ny, nz],
+                    _f32_mass_sweep_kernel, dim=nc_s,
+                    inputs=[mass_s, f_axes[ax], ax, ny, nz],
                     device=_DEV,
                 )
-            p_in = slot["phi"]
-        wp.copy(phi_w, p_in, count=nc)
+            p_in = slot_phi
+        wp.copy(phi_s, p_in, count=nc_s)
         t4 = time.perf_counter()
         timings["vof"] = timings.get("vof", 0.0) + (t4 - t3)
 
@@ -1433,31 +1659,31 @@ class UnifiedNeuralPISOEngine:
         inv_h2 = float(1.0 / (dx * dx))
 
         wp.launch(
-            _f32_init_E_k_exact_kernel, dim=nc,
+            _f32_init_E_k_exact_kernel, dim=nc_s,
             inputs=[
-                T_w, ft._phi_prev, ft._H_grid_w,
+                T_s, phi_prev_s, ft._H_grid_w,
                 wp.float32(ft._T0), wp.float32(ft._inv_dT), int(self.material._H_grid.size),
                 ft._k_T_w, ft._k_w, int(self.material.k_nodes.size),
                 wp.float32(ft.k_clamp), wp.float32(ft.Cg), wp.float32(ft.k_gas),
-                ft._E_a, ft._k_c, ft._T_a, nc,
+                E_a_s, k_c_s, T_a_s, nc_s,
             ],
             device=_DEV,
         )
         for sub_c in range(n_cond_sub):
             wp.launch(
-                _f32_conduction_substep_exact_kernel, dim=nc,
+                _f32_conduction_substep_exact_kernel, dim=nc_s,
                 inputs=[
-                    ft._T_a, ft._k_c, ft._q_f32, ft._E_a,
+                    T_a_s, k_c_s, q_s, E_a_s,
                     wp.float32(dt_cond), wp.float32(inv_h2), wp.float32(ft.T_amb),
-                    nx, ny, nz,
+                    nx_s, ny, nz,
                 ],
                 device=_DEV,
             )
             wp.launch(
-                _f32_E_to_T_exact_kernel, dim=nc,
+                _f32_E_to_T_exact_kernel, dim=nc_s,
                 inputs=[
-                    ft._E_a, ft._phi_prev, ft._H_grid_w, ft._T_grid_w,
-                    wp.float32(ft.Cg), ft._T_a, nc, int(self.material._H_grid.size),
+                    E_a_s, phi_prev_s, ft._H_grid_w, ft._T_grid_w,
+                    wp.float32(ft.Cg), T_a_s, nc_s, int(self.material._H_grid.size),
                 ],
                 device=_DEV,
             )
@@ -1467,110 +1693,121 @@ class UnifiedNeuralPISOEngine:
             for ax_c in axes_ord:
                 for par_c in pars_ord:
                     wp.launch(
-                        _f32_void_interface_cond_pair_kernel, dim=nc,
+                        _f32_void_interface_cond_pair_kernel, dim=nc_s,
                         inputs=[
-                            ft._E_a, ft._T_a, ft._phi_prev, ft._k_c,
+                            E_a_s, T_a_s, phi_prev_s, k_c_s,
                             ft._H_grid_w, ft._T_grid_w,
                             wp.float32(ft._T0), wp.float32(ft._inv_dT), int(self.material._H_grid.size),
                             ft._k_T_w, ft._k_w, int(self.material.k_nodes.size),
                             wp.float32(ft.k_clamp), wp.float32(ft.Cg), dt_inv_h2,
-                            int(ax_c), int(par_c), nx, ny, nz,
+                            int(ax_c), int(par_c), nx_s, ny, nz,
                         ],
                         device=_DEV,
                     )
 
         wp.launch(
-            _f32_void_evap_implicit_kernel, dim=nc,
+            _f32_void_evap_implicit_kernel, dim=nc_s,
             inputs=[
-                ft._phi_prev, ft._area, ft._T_a, ft._E_a, ft._evap_w,
+                phi_prev_s, area_s, T_a_s, E_a_s, ft._evap_w,
                 wp.float32(_EVAP_T_MIN), int(_EVAP_N_TAB),
                 ft._H_grid_w, ft._T_grid_w,
                 wp.float32(ft._T0), wp.float32(ft._inv_dT), int(self.material._H_grid.size),
                 wp.float32(ft.Cg), wp.float32(self.material.T_liq), wp.float32(dt),
                 wp.float32(ft.eps_rad), wp.float32(ft.h_conv), wp.float32(ft.T_surr),
-                nc,
+                nc_s,
             ],
             device=_DEV,
         )
-        T_cur = ft._T_a
+        T_cur = T_a_s
 
-        E_cur, E_nxt = ft._E_a, ft._E_b
-        wp.copy(ft._phi_a, ft._phi_prev, count=nc)
-        p_cur, p_nxt = ft._phi_a, ft._phi_b
+        E_cur, E_nxt = E_a_s, E_b_s
+        wp.copy(phi_a_s, phi_prev_s, count=nc_s)
+        p_cur, p_nxt = phi_a_s, phi_b_s
         for phi_end, f_axes, ao in records:
             for ax in ao:
                 wp.launch(
-                    _f32_build_Hm_Hg_kernel, dim=nc,
+                    _f32_build_Hm_Hg_kernel, dim=nc_s,
                     inputs=[
                         T_cur, ft._H_grid_w, wp.float32(ft._T0), wp.float32(ft._inv_dT),
                         int(self.material._H_grid.size), wp.float32(ft.Cg),
-                        ft._Hm, ft._Hg, nc,
+                        Hm_s, Hg_s, nc_s,
                     ],
                     device=_DEV,
                 )
                 wp.launch(
-                    _f32_advect_axis_wy_kernel, dim=nc,
+                    _f32_advect_axis_wy_kernel, dim=nc_s,
                     inputs=[
-                        E_cur, p_cur, ft._Hm, ft._Hg,
-                        ft._cfl[ax], f_axes[ax], ft._c_ref,
+                        E_cur, p_cur, Hm_s, Hg_s,
+                        cfl_s[ax], f_axes[ax], c_ref_s,
                         E_nxt, p_nxt, T_cur,
                         ft._H_grid_w, ft._T_grid_w,
                         wp.float32(ft.Cg), int(self.material._H_grid.size),
-                        int(ax), nx, ny, nz,
+                        int(ax), nx_s, ny, nz,
                     ],
                     device=_DEV,
                 )
                 E_cur, E_nxt = E_nxt, E_cur
                 p_cur, p_nxt = p_nxt, p_cur
-            wp.copy(p_cur, phi_end, count=nc)
+            wp.copy(p_cur, phi_end, count=nc_s)
 
-        wp.copy(T_w, T_cur, count=nc)
+        wp.copy(T_s, T_cur, count=nc_s)
         wp.launch(
-            _f32_post_thermal_update_kernel, dim=nc,
+            _f32_post_thermal_update_kernel, dim=nc_s,
             inputs=[
-                T_w, fl_w, phi_w,
+                T_s, fl_s, phi_s,
                 wp.float32(self.material.T_sol),
                 wp.float32(1.0 / max(float(self.material.T_liq - self.material.T_sol), 1e-6)),
-                wp.float32(ft.T_amb), int(ft.n_top_exit), nx, ny, nz,
+                wp.float32(ft.T_amb), int(ft.n_top_exit), nx_s, ny, nz,
             ],
             device=_DEV,
         )
+
+        # Dual-timescale far-field solid cooling outside active X-slab
+        if is_slab:
+            self._dt_ff_accum += float(dt)
+            if (step_idx + 1) % self.far_field_stride == 0:
+                self._flush_far_field_conduction_gpu(st, x0, x1, self._dt_ff_accum)
+                self._dt_ff_accum = 0.0
+        elif self._dt_ff_accum > 0.0:
+            self._dt_ff_accum = 0.0
+
         t5 = time.perf_counter()
         timings["thermal"] = timings.get("thermal", 0.0) + (t5 - t4)
 
-        wp.launch(_f32_cast_to_f64_kernel, dim=nc, inputs=[phi_w, st.phi, nc], device=_DEV)
-        wp.launch(_f32_cast_to_f64_kernel, dim=nc, inputs=[T_w, st.T, nc], device=_DEV)
-        wp.launch(_f32_cast_to_f64_kernel, dim=nc, inputs=[fl_w, st.fl, nc], device=_DEV)
-        wp.launch(_f32_cast_to_f64_kernel, dim=st.ux.size, inputs=[ux_w, st.ux, st.ux.size], device=_DEV)
-        wp.launch(_f32_cast_to_f64_kernel, dim=st.uy.size, inputs=[uy_w, st.uy, st.uy.size], device=_DEV)
-        wp.launch(_f32_cast_to_f64_kernel, dim=st.uz.size, inputs=[uz_w, st.uz, st.uz.size], device=_DEV)
+        wp.launch(_f32_cast_to_f64_kernel, dim=nc_s, inputs=[phi_s, st_phi_s, nc_s], device=_DEV)
+        wp.launch(_f32_cast_to_f64_kernel, dim=nc_s, inputs=[T_s, st_T_s, nc_s], device=_DEV)
+        wp.launch(_f32_cast_to_f64_kernel, dim=nc_s, inputs=[fl_s, st_fl_s, nc_s], device=_DEV)
+        wp.launch(_f32_cast_to_f64_kernel, dim=fn_s[0], inputs=[ux_s, st_ux_s, fn_s[0]], device=_DEV)
+        wp.launch(_f32_cast_to_f64_kernel, dim=fn_s[1], inputs=[uy_s, st_uy_s, fn_s[1]], device=_DEV)
+        wp.launch(_f32_cast_to_f64_kernel, dim=fn_s[2], inputs=[uz_s, st_uz_s, fn_s[2]], device=_DEV)
 
         # Stage 6: Unified Neural Remap Projection (same OpCondLinearMG, k_remap!)
         st._update_anchored_solid(self.n_metal, powder_freeze, fl_block_thr)
         if self.k_remap > 0:
             wp.launch(
-                _f32_void_cell_vel_kernel, dim=nc,
-                inputs=[phi_w, ux_w, uy_w, uz_w, self._carry_f32, ny, nz, wp.float32(0.0)],
+                _f32_void_cell_vel_kernel, dim=nc_s,
+                inputs=[phi_s, ux_s, uy_s, uz_s, carry_s, ny, nz, wp.float32(0.0)],
                 device=_DEV,
             )
             hook.n_iters = self.k_remap
             hook.warm_start = False
+            hook.op_tag = "pressure_remap"
             st._project_remap(dt, layers, fl_block_thr)
-            wp.launch(_f64_cast_to_f32_kernel, dim=st.ux.size, inputs=[st.ux, ux_w, st.ux.size], device=_DEV)
-            wp.launch(_f64_cast_to_f32_kernel, dim=st.uy.size, inputs=[st.uy, uy_w, st.uy.size], device=_DEV)
-            wp.launch(_f64_cast_to_f32_kernel, dim=st.uz.size, inputs=[st.uz, uz_w, st.uz.size], device=_DEV)
+            wp.launch(_f64_cast_to_f32_kernel, dim=fn_s[0], inputs=[st_ux_s, ux_s, fn_s[0]], device=_DEV)
+            wp.launch(_f64_cast_to_f32_kernel, dim=fn_s[1], inputs=[st_uy_s, uy_s, fn_s[1]], device=_DEV)
+            wp.launch(_f64_cast_to_f32_kernel, dim=fn_s[2], inputs=[st_uz_s, uz_s, fn_s[2]], device=_DEV)
             wp.launch(
-                _f32_void_cell_vel_kernel, dim=nc,
-                inputs=[phi_w, ux_w, uy_w, uz_w, self._carry_f32, ny, nz, wp.float32(void_thr)],
+                _f32_void_cell_vel_kernel, dim=nc_s,
+                inputs=[phi_s, ux_s, uy_s, uz_s, carry_s, ny, nz, wp.float32(void_thr)],
                 device=_DEV,
             )
         t6 = time.perf_counter()
         timings["remap_neural"] = timings.get("remap_neural", 0.0) + (t6 - t5)
 
         rate_vec = torch.stack([
-            ft.ux_t.abs().amax(),
-            ft.uy_t.abs().amax(),
-            ft.uz_t.abs().amax(),
+            ft.ux_t[x0 : x1 + 1].abs().amax(),
+            ft.uy_t[x0:x1].abs().amax(),
+            ft.uz_t[x0:x1].abs().amax(),
         ]).sum()
         return float(rate_vec.item()) / dx
 
@@ -1581,8 +1818,10 @@ class UnifiedNeuralPISOEngine:
         cfl_target: float = 0.65,
         dt_max: float = 100.0e-9,
         dt_min: float = 10.0e-9,
+        record_long_horizon: bool = False,
+        save_snap_indices: set[int] | None = None,
     ) -> dict[str, Any]:
-        """Run full closed-loop 100% Unified Elliptic Neural-PISO v4.2 rollout."""
+        """Run full closed-loop 100% Unified Elliptic Neural-PISO v5.1 rollout."""
         s0 = snaps[0]
         st = self.escalator._sync_state(s0["phi"], s0["T"], s0["u"], pw0)
         self.ft.sync_from_numpy(s0["phi"], s0["T"], s0["u"], pw0)
@@ -1591,6 +1830,8 @@ class UnifiedNeuralPISOEngine:
         uy_w = wp.from_torch(self.ft.uy_t.view(-1))
         uz_w = wp.from_torch(self.ft.uz_t.view(-1))
         self._carry_f32.zero_()
+        self._dt_ff_accum = 0.0
+        self._az_fracs = []
         wp.launch(
             _f32_void_cell_vel_kernel, dim=self.nc,
             inputs=[phi_w, ux_w, uy_w, uz_w, self._carry_f32, self.ny, self.nz, wp.float32(0.0)],
@@ -1601,6 +1842,7 @@ class UnifiedNeuralPISOEngine:
         dx_um = self.dx * 1e6
         T_liq = float(self.material.T_liq)
         vol0 = float(s0["phi"].sum()) * (self.dx ** 3)
+        p_in_domain = (0.5 if self.half_y else 1.0) * max(float(lp.power_w), 1e-12)
 
         press_stats = NeuralPoissonStats()
         visc_stats = NeuralPoissonStats()
@@ -1610,10 +1852,14 @@ class UnifiedNeuralPISOEngine:
             press_stats,
             audit_residual=self.audit_residual,
             res_guard_tol=self.res_guard_tol,
+            remap_guard_tol=self.remap_guard_tol,
             res_guard_max_fcg=self.res_guard_max_fcg,
+            hard_op_collector=self.hard_op_collector,
         )
 
         hist_pred: list[dict[str, float]] = []
+        long_hist: list[dict[str, float]] = []
+        saved_snaps: dict[int, dict[str, Any]] = {}
         timings: dict[str, float] = {}
         n_steps = 0
         t_cur = float(s0["t_s"])
@@ -1629,10 +1875,12 @@ class UnifiedNeuralPISOEngine:
                 t_seg0 = float(snaps[i]["t_s"])
                 speed = float(s0["speed_m_s"])
                 by = float(s0["beam_y_m"])
+                bx_last = bx0
 
                 while t_cur < t_end - 1e-13:
                     dt_step = min(dt_adapt, t_end - t_cur)
                     bx = bx0 + speed * (t_cur - t_seg0)
+                    bx_last = bx
                     mom_rate = self._step_unified(st, dt_step, (bx, by), lp, n_steps, hook, visc_stats, timings)
                     t_cur += dt_step
                     n_steps += 1
@@ -1641,9 +1889,39 @@ class UnifiedNeuralPISOEngine:
                         max(float(dt_min), min(float(cfl_target) / max(mom_rate, 1e-12), 1.35 * dt_step)),
                     )
 
+                if self.use_active_zone and self._dt_ff_accum > 0.0:
+                    x0_f, x1_f = self._compute_active_x_slab(st, bx_last)
+                    self._flush_far_field_conduction_gpu(st, x0_f, x1_f, self._dt_ff_accum)
+                    self._dt_ff_accum = 0.0
+
                 phi_c = self.ft.phi_t.cpu().numpy().astype(np.float32)
                 T_c = self.ft.T_t.cpu().numpy().astype(np.float32)
-                hist_pred.append(compute_melt_and_keyhole_metrics(phi_c, T_c, dx_um, self.n_metal, T_liq, self.half_y))
+                if record_long_horizon:
+                    p_abs = float(wp.to_torch(self.ft._q_f32).sum().item()) * (self.dx ** 3)
+                    eta_c = p_abs / p_in_domain
+                    tele = compute_long_horizon_telemetry(
+                        phi_c, T_c, dx_um, self.n_metal, T_liq, self.half_y, eta_eff=eta_c
+                    )
+                    tele["t_us"] = float(t_cur * 1e6)
+                    tele["step"] = int(n_steps)
+                    tele["wall_s"] = float(time.perf_counter() - t_wall0)
+                    tele["dv_rel"] = abs(float(phi_c.sum()) * (self.dx ** 3) - vol0) / max(vol0, 1e-30)
+                    long_hist.append(tele)
+                    hist_pred.append({
+                        "D_kh_um": tele["D_kh_um"],
+                        "Melt_D_um": tele["Melt_D_um"],
+                        "Melt_W_um": tele["Melt_W_um"],
+                        "T_max_K": tele["T_max_K"],
+                        "metal_vol_cells": tele["metal_vol_cells"],
+                    })
+                else:
+                    hist_pred.append(compute_melt_and_keyhole_metrics(phi_c, T_c, dx_um, self.n_metal, T_liq, self.half_y))
+                if save_snap_indices is not None and (i + 1) in save_snap_indices:
+                    saved_snaps[i + 1] = {
+                        "t_us": float(t_cur * 1e6),
+                        "phi": phi_c.copy(),
+                        "T": T_c.copy(),
+                    }
             torch.cuda.synchronize()
             wall_s = time.perf_counter() - t_wall0
         finally:
@@ -1668,7 +1946,7 @@ class UnifiedNeuralPISOEngine:
         md_mae = float(np.mean([abs(p["Melt_D_um"] - g["Melt_D_um"]) for p, g in zip(hist_pred, gt_hist)]))
         mw_mae = float(np.mean([abs(p["Melt_W_um"] - g["Melt_W_um"]) for p, g in zip(hist_pred, gt_hist)]))
 
-        return {
+        out = {
             "phi_end": phi_end,
             "T_end": T_end,
             "hist_pred": hist_pred,
@@ -1691,4 +1969,12 @@ class UnifiedNeuralPISOEngine:
             "viscous_stats": visc_stats.summary(),
             "timings_s": timings,
             "n_graphs_captured": len(self.runner._graphs),
+            "active_zone_mean_frac": float(np.mean(self._az_fracs)) if self._az_fracs else 1.0,
         }
+        if record_long_horizon:
+            out["long_horizon_hist"] = long_hist
+        if save_snap_indices is not None:
+            out["saved_snaps"] = saved_snaps
+        if self.hard_op_collector is not None:
+            out["hard_op_summary"] = self.hard_op_collector.summary()
+        return out

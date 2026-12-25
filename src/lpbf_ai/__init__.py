@@ -75,6 +75,14 @@ from .unified_neural_piso import (
     UnifiedNeuralPISOEngine,
     assemble_viscous_brinkman_batch_gpu,
 )
+from .long_horizon_distill import (
+    HardOperatorBuffer,
+    HardOperatorRecord,
+    compute_long_horizon_telemetry,
+    distill_hard_operators_self_supervised,
+    evaluate_hard_operators,
+    sample_long_horizon_synthetic_rhs,
+)
 from .physics_losses import OSGeoTransolverLoss
 from .hybrid_rollout import HybridSingleTrackSolver, WarpCFDEscalator
 
@@ -116,6 +124,12 @@ __all__ = [
     "CongruenceCUDAGraphRunner",
     "UnifiedNeuralPISOEngine",
     "assemble_viscous_brinkman_batch_gpu",
+    "HardOperatorBuffer",
+    "HardOperatorRecord",
+    "compute_long_horizon_telemetry",
+    "distill_hard_operators_self_supervised",
+    "evaluate_hard_operators",
+    "sample_long_horizon_synthetic_rhs",
     "NeuralNSSolver",
     "build_local_ns_features_torch",
     "build_universal_ns_cond",
