@@ -276,6 +276,9 @@ def main() -> int:
                     help="Hysing semi-implicit capillary coefficient (default: 0.5)")
     ap.add_argument("--T-boil", type=float, default=None,
                     help="Override Ti-6Al-4V boiling temperature [K] for recoil/evaporation")
+    ap.add_argument("--evap-factor", type=float, default=None,
+                    help="Override Hertz-Knudsen evaporation factor beta (default: 0.82; "
+                         "e.g. 14.8 for Bayat 2019 Eq. 18 literal-formula reproduction)")
     ap.add_argument("--k-solid", type=float, default=None,
                     help="Solid-phase extinction coefficient k for phase-dependent Fresnel absorption")
     ap.add_argument("--no-recoil-in-gfm", action="store_true",
@@ -435,6 +438,10 @@ def main() -> int:
         flow_kwargs["bottom_temperature_K"] = float(args.bottom_T)
     if args.T_boil is not None:
         flow_kwargs["T_boil_K"] = float(args.T_boil)
+    if args.evap_factor is not None:
+        if not (math.isfinite(args.evap_factor) and args.evap_factor >= 0.0):
+            raise ValueError(f"--evap-factor must be finite and >= 0, got {args.evap_factor}")
+        flow_kwargs["evap_factor"] = float(args.evap_factor)
     if args.sigma is not None:
         flow_kwargs["sigma"] = float(args.sigma)
     if args.capillary_theta is not None:
@@ -572,6 +579,7 @@ def main() -> int:
     # Keep the inputs needed to check whether two runs really share the same controls.
     settings.update(config=Path(args.config).name, material=Path(card_path).name,
                     rho_gas=flow_cfg.rho_gas, mushy_C=flow_cfg.mushy_C,
+                    evap_factor=flow_cfg.evap_factor,
                     audit_stride=args.audit_stride, vtk_stride=args.vtk_stride,
                     dt=args.dt, adaptive=args.adaptive_dt, dt_min=args.dt_min, dt_max=args.dt_max,
                     cfl_target=args.cfl_target, projection_rtol=flow_cfg.projection_rtol,
