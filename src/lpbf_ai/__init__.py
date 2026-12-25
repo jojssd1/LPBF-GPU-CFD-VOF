@@ -20,6 +20,13 @@ from .features import (
     EnthalpyConverterTorch,
 )
 from .transolver3d import OSGeoTransolver3D, UNet3DBaseline
+from .optikin import (
+    OptiKinTransolver3D,
+    compute_dilated_cold_mask_np,
+    compute_regime_priors_torch,
+    semi_lagrangian_advect_3d,
+    helmholtz_velocity_3d,
+)
 from .physics_losses import OSGeoTransolverLoss
 from .hybrid_rollout import HybridSingleTrackSolver
 
@@ -35,6 +42,11 @@ __all__ = [
     "EnthalpyConverterTorch",
     "OSGeoTransolver3D",
     "UNet3DBaseline",
+    "OptiKinTransolver3D",
+    "compute_dilated_cold_mask_np",
+    "compute_regime_priors_torch",
+    "semi_lagrangian_advect_3d",
+    "helmholtz_velocity_3d",
     "OSGeoTransolverLoss",
     "HybridSingleTrackSolver",
 ]

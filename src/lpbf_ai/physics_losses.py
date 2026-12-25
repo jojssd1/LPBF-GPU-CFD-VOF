@@ -50,22 +50,31 @@ def discrete_divergence_3d(
 
 
 def _interior_liquid_mask(phi: torch.Tensor, fl: torch.Tensor, half_y: bool = True) -> torch.Tensor:
-    """Erode (phi > 0.85 & fl > 0.5) by 1 cell so central-difference div(u) is
-    evaluated strictly inside bulk incompressible liquid (away from free surface)."""
+    """Erode (phi > 0.85 & fl > 0.5) using the exact 6-neighbor cross stencil matching
+    `discrete_divergence_3d` so div(u) activates even on thin 2-3 cell boiling films."""
     liq = ((phi > 0.85) & (fl > 0.50)).to(phi.dtype)
+    if liq.shape[2] < 3 or liq.shape[3] < 2 or liq.shape[4] < 3:
+        return torch.zeros_like(liq)
+    # Center + 6 axis-aligned neighbors must all be liquid
+    c = liq[:, :, 1:-1, :, 1:-1]
+    xm = liq[:, :, :-2, :, 1:-1]
+    xp = liq[:, :, 2:, :, 1:-1]
+    zm = liq[:, :, 1:-1, :, :-2]
+    zp = liq[:, :, 1:-1, :, 2:]
     if half_y:
-        # Mirror j=0 before 3x3x3 min-pooling so centerline bulk liquid is preserved
-        liq_pad = F.pad(liq, (0, 0, 1, 0, 0, 0), mode="replicate")
-        eroded = -F.max_pool3d(-liq_pad, kernel_size=3, stride=1, padding=1)
-        eroded = eroded[:, :, :, 1:, :]
+        # Mirror j=-1 = j=0
+        y_pad = torch.cat([liq[:, :, 1:-1, 0:1, 1:-1], liq[:, :, 1:-1, :, 1:-1]], dim=3)
+        ym = y_pad[:, :, :, :-1, :]
+        yp = F.pad(liq[:, :, 1:-1, 1:, 1:-1], (0, 0, 0, 1, 0, 0), mode="constant", value=0.0)
+        core = c * xm * xp * ym * yp * zm * zp
+        mask = torch.zeros_like(liq)
+        mask[:, :, 1:-1, :-1, 1:-1] = core[:, :, :, :-1, :]
     else:
-        eroded = -F.max_pool3d(-liq, kernel_size=3, stride=1, padding=1)
-    # Zero out outer box boundary layers where central diff is not computed
-    mask = torch.zeros_like(eroded)
-    if half_y:
-        mask[:, :, 1:-1, :-1, 1:-1] = eroded[:, :, 1:-1, :-1, 1:-1]
-    else:
-        mask[:, :, 1:-1, 1:-1, 1:-1] = eroded[:, :, 1:-1, 1:-1, 1:-1]
+        ym = liq[:, :, 1:-1, :-2, 1:-1]
+        yp = liq[:, :, 1:-1, 2:, 1:-1]
+        core = c[:, :, :, 1:-1, :] * xm[:, :, :, 1:-1, :] * xp[:, :, :, 1:-1, :] * ym * yp * zm[:, :, :, 1:-1, :] * zp[:, :, :, 1:-1, :]
+        mask = torch.zeros_like(liq)
+        mask[:, :, 1:-1, 1:-1, 1:-1] = core
     return mask
 
 

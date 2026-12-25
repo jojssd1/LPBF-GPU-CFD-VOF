@@ -1,31 +1,36 @@
-"""3-Stage Hybrid Neural-Physics Single-Track Rollout Engine (OS-GeoTransolver).
+"""3-Stage Hybrid Neural-Physics Single-Track Rollout Engine (OS-GeoTransolver & OptiKin-Transolver).
 
-Executes macro-step (e.g. dT = 4 us) closed-loop prediction on the full 3D domain:
+Executes macro-step (e.g. dT = 0.5-4 us) closed-loop prediction on the full 3D domain:
   - Stage 1 (Exact Physics Optics):
       Calls the certified GPU Warp PLIC 16-bounce ray tracer (`void_plic_planes` +
       `trace_keyhole_rays_device`) on the current predicted VOF interface `phi`,
       falling back cleanly to CPU `trace_keyhole_rays` if CUDA Warp is unavailable.
-  - Stage 2 (OS-GeoTransolver Active Window):
+  - Stage 2 (Neural-Physics Active Window + Optional Pillar-2 PC-OS Midpoint Integrator):
       Extracts the beam-centered local window (strictly zero global x), builds 16
-      dimensionless features + 6 process scalars, runs `OSGeoTransolver3D` with
-      Scheme-A narrow-band volume conservation & monotonic unmelted-powder mask,
+      dimensionless features + 6 process scalars, runs `OSGeoTransolver3D` or
+      `OptiKinTransolver3D` (with dilated mobile halo, narrow-band volume conservation,
+      and optional Predictor-Corrector Midpoint exact optics/evap re-evaluation),
       inverts `H_norm -> (T, fl)` exactly via `EnthalpyConverterTorch`, and scatters
       updated `(phi, T, u)` back into the global 3D grid.
-  - Stage 3 (Fast Far-Field 3D Thermal Conduction):
+  - Stage 3 (GPU PyTorch Far-Field 3D Thermal Conduction):
       Sub-cycled explicit 3D thermal conduction strictly outside the active window
-      so the solidified trailing bead and far substrate cool physically.
+      running directly on CUDA (< 1 ms/step) so solidified bead & far substrate cool physically.
+  - Pillar 4 (Zero-GT Online Physics Self-Audit Residuals):
+      Computes energy-balance residual `eps_E`, optical absorptivity jump `delta_eta`,
+      and sub-surface keyhole throat width `throat_min_cells` to flag/escalate collapse events.
 """
 from __future__ import annotations
 
 from dataclasses import replace
 import math
-import os
 import time
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from lpbf_ops.coupled_step import TC4MaterialCard
 from lpbf_ops.raytrace_laser import RayTraceLaserParameters, trace_keyhole_rays
+from lpbf_ops.recoil import evaporative_heat_flux, recoil_pressure
 from lpbf_ops.warp_kernels import WARP_AVAILABLE, trace_keyhole_rays_device
 
 from .features import (
@@ -34,10 +39,12 @@ from .features import (
     build_condition_vector_np,
     build_window_features_np,
     extract_moving_window_np,
+    material_enthalpy_unclamped,
     phi_to_narrow_sdf,
     scatter_moving_window_np,
     window_bounds,
 )
+from .optikin import compute_dilated_cold_mask_np
 
 
 def compute_melt_and_keyhole_metrics(
@@ -49,10 +56,8 @@ def compute_melt_and_keyhole_metrics(
     half_y: bool = True,
 ) -> dict[str, float]:
     """Compute standard Bayat-aligned keyhole depth, melt depth, melt width, and metal volume."""
-    nx, ny, nz = phi.shape
     z_sub_um = float(n_metal) * float(dx_um)
 
-    # Melt region: true metal (phi > 0.5) & T >= T_liq
     melt = (phi > 0.5) & (T >= float(T_liq))
     if melt.any():
         _, ys, zs = np.nonzero(melt)
@@ -65,8 +70,6 @@ def compute_melt_and_keyhole_metrics(
         melt_depth_um = 0.0
         melt_width_um = 0.0
 
-    # Keyhole depth: deepest gas cell (phi < 0.5) below substrate surface connected to top gas
-    # (fast column-scan approximation along centerline/melt x-span)
     sub_void = phi[:, :, :n_metal] < 0.5
     if sub_void.any():
         _, _, z_v = np.nonzero(sub_void)
@@ -83,6 +86,83 @@ def compute_melt_and_keyhole_metrics(
     }
 
 
+def estimate_keyhole_throat_cells(phi: np.ndarray, n_metal: int, half_y: bool = True) -> float:
+    """Estimate minimum horizontal x-span [cells] of sub-surface keyhole cavity (excluding bottom tip).
+
+    Returns 0.0 if no sub-surface cavity exists yet, or min throat width in cells (> 0).
+    A throat width <= 2.0 cells while depth >= 6 cells warns of imminent keyhole pinch-off.
+    """
+    sub_void = phi[:, :, :n_metal] < 0.5
+    if not sub_void.any():
+        return 0.0
+    # Inspect centerline plane j=0 (or middle y for full-y)
+    j0 = 0 if half_y else phi.shape[1] // 2
+    void_xz = sub_void[:, j0, :]
+    z_idx = np.flatnonzero(void_xz.any(axis=0))
+    if z_idx.size < 4:
+        return float(void_xz.sum(axis=0).max()) if z_idx.size else 0.0
+    # Exclude very bottom 1-cell tip and top 1-cell opening to measure interior neck width
+    interior_z = z_idx[1:-1]
+    widths = [float(void_xz[:, k].sum()) for k in interior_z]
+    return float(min(widths)) if widths else 0.0
+
+
+def farfield_thermal_conduction_torch(
+    phi: np.ndarray,
+    T: np.ndarray,
+    material: TC4MaterialCard,
+    dx: float,
+    dt_macro_s: float,
+    active_mask: np.ndarray,
+    device: torch.device,
+    T_amb: float = 300.0,
+    bottom_T: float | None = None,
+) -> np.ndarray:
+    """Stage 3: GPU-accelerated explicit sub-cycled 3D thermal conduction outside active window (< 1 ms)."""
+    outside_metal_np = (~active_mask) & (phi > 0.5)
+    if not outside_metal_np.any():
+        return T
+
+    rho = float(material.rho_s)
+    k_max = float(np.max(material.k_nodes))
+    cp_min = float(np.min(material.cp_nodes))
+    alpha_max = k_max / max(rho * cp_min, 1.0)
+    dt_stable = 0.14 * (dx * dx) / max(alpha_max, 1e-12)
+    n_sub = min(64, max(1, int(math.ceil(dt_macro_s / dt_stable))))
+    dt_sub = float(dt_macro_s) / float(n_sub)
+    inv_dx2 = 1.0 / (dx * dx)
+
+    # Characteristic thermal diffusivity field (piecewise-linear material card)
+    k_arr = material.conductivity(T.astype(np.float64)).astype(np.float32)
+    cp_arr = np.interp(T.astype(np.float64), material.T_nodes, material.cp_nodes).astype(np.float32)
+    alpha_np = np.where(phi > 0.5, k_arr / np.maximum(rho * cp_arr, 1.0), 0.0).astype(np.float32)
+
+    with torch.no_grad():
+        T_t = torch.from_numpy(T.astype(np.float32)).to(device)[None, None]
+        metal_t = torch.from_numpy((phi > 0.5).astype(np.float32)).to(device)[None, None]
+        out_t = torch.from_numpy(outside_metal_np).to(device)[None, None]
+        alpha_dt = torch.from_numpy(alpha_np * (dt_sub * inv_dx2)).to(device)[None, None]
+
+        for _ in range(n_sub):
+            Tp = F.pad(T_t, (1, 1, 1, 1, 1, 1), mode="replicate")
+            mp = F.pad(metal_t, (1, 1, 1, 1, 1, 1), mode="constant", value=0.0)
+            lap = (
+                mp[:, :, :-2, 1:-1, 1:-1] * (Tp[:, :, :-2, 1:-1, 1:-1] - T_t)
+                + mp[:, :, 2:, 1:-1, 1:-1] * (Tp[:, :, 2:, 1:-1, 1:-1] - T_t)
+                + mp[:, :, 1:-1, :-2, 1:-1] * (Tp[:, :, 1:-1, :-2, 1:-1] - T_t)
+                + mp[:, :, 1:-1, 2:, 1:-1] * (Tp[:, :, 1:-1, 2:, 1:-1] - T_t)
+                + mp[:, :, 1:-1, 1:-1, :-2] * (Tp[:, :, 1:-1, 1:-1, :-2] - T_t)
+                + mp[:, :, 1:-1, 1:-1, 2:] * (Tp[:, :, 1:-1, 1:-1, 2:] - T_t)
+            ) * metal_t
+            T_new = torch.clamp(T_t + alpha_dt * lap, min=float(T_amb), max=8000.0)
+            T_t = torch.where(out_t, T_new, T_t)
+            if bottom_T is not None:
+                T_t[:, :, :, :, 0] = torch.where(out_t[:, :, :, :, 0], float(bottom_T), T_t[:, :, :, :, 0])
+
+        return T_t[0, 0].cpu().numpy().astype(np.float32)
+
+
+# Backward-compatible alias
 def farfield_thermal_conduction_np(
     phi: np.ndarray,
     T: np.ndarray,
@@ -94,61 +174,19 @@ def farfield_thermal_conduction_np(
     T_amb: float = 300.0,
     bottom_T: float | None = None,
 ) -> np.ndarray:
-    """Stage 3: Fast explicit sub-cycled 3D thermal conduction outside the active AI window.
-
-    Only updates metal cells (`phi > 0.5`) outside `active_mask`, keeping the trailing
-    solidified bead and far substrate cooling accurately at sub-millisecond cost.
-    """
-    outside_metal = (~active_mask) & (phi > 0.5)
-    if not outside_metal.any():
-        return T
-
-    rho = float(material.rho_s)
-    k_max = float(np.max(material.k_nodes))
-    cp_min = float(np.min(material.cp_nodes))
-    alpha_max = k_max / max(rho * cp_min, 1.0)
-    dt_stable = 0.14 * (dx * dx) / max(alpha_max, 1e-12)
-    n_sub = max(1, int(math.ceil(dt_macro_s / dt_stable)))
-    n_sub = min(n_sub, 64)
-    dt_sub = dt_macro_s / float(n_sub)
-
-    T_cur = T.astype(np.float64, copy=True)
-    inv_dx2 = 1.0 / (dx * dx)
-    metal = phi > 0.5
-
-    # Characteristic thermal diffusivity field (frozen per macro-step for speed)
-    k_arr = material.conductivity(T_cur)
-    cp_arr = np.interp(T_cur, material.T_nodes, material.cp_nodes)
-    alpha = np.where(metal, k_arr / np.maximum(rho * cp_arr, 1.0), 0.0)
-
-    for _ in range(n_sub):
-        # Zero-flux Neumann boundary via edge padding (also matches half-Y symmetry at j=0)
-        Tp = np.pad(T_cur, 1, mode="edge")
-        mp = np.pad(metal, 1, mode="constant", constant_values=False)
-        # Only conduct across metal-metal faces (adiabatic metal-gas boundary in far field)
-        m_xm = mp[:-2, 1:-1, 1:-1] & metal
-        m_xp = mp[2:, 1:-1, 1:-1] & metal
-        m_ym = mp[1:-1, :-2, 1:-1] & metal
-        m_yp = mp[1:-1, 2:, 1:-1] & metal
-        m_zm = mp[1:-1, 1:-1, :-2] & metal
-        m_zp = mp[1:-1, 1:-1, 2:] & metal
-        lap = (
-            np.where(m_xm, Tp[:-2, 1:-1, 1:-1] - T_cur, 0.0)
-            + np.where(m_xp, Tp[2:, 1:-1, 1:-1] - T_cur, 0.0)
-            + np.where(m_ym, Tp[1:-1, :-2, 1:-1] - T_cur, 0.0)
-            + np.where(m_yp, Tp[1:-1, 2:, 1:-1] - T_cur, 0.0)
-            + np.where(m_zm, Tp[1:-1, 1:-1, :-2] - T_cur, 0.0)
-            + np.where(m_zp, Tp[1:-1, 1:-1, 2:] - T_cur, 0.0)
-        ) * inv_dx2
-        dT = dt_sub * alpha * lap
-        T_cur = np.where(outside_metal, np.clip(T_cur + dT, T_amb, 8000.0), T_cur)
-        if bottom_T is not None:
-            T_cur[:, :, 0] = np.where(outside_metal[:, :, 0], float(bottom_T), T_cur[:, :, 0])
-    return T_cur.astype(np.float32)
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return farfield_thermal_conduction_torch(
+        phi, T, material, dx, dt_macro_s, active_mask, dev, T_amb=T_amb, bottom_T=bottom_T
+    )
 
 
 class HybridSingleTrackSolver:
-    """Closed-loop 3-Stage OS-GeoTransolver Single-Track Rollout Engine."""
+    """Closed-loop 3-Stage Hybrid Single-Track Rollout Engine supporting:
+      - OS-GeoTransolver (v0.1) & OptiKin-Transolver (v1.0)
+      - Optional Pillar-2 PC-OS Predictor-Corrector Midpoint Optics Integration
+      - GPU Stage-3 Far-Field Conduction (< 1 ms)
+      - Pillar-4 Zero-GT Online Physics Self-Audit Residuals (`eps_E`, `delta_eta`, `throat_min_cells`)
+    """
 
     def __init__(
         self,
@@ -166,6 +204,8 @@ class HybridSingleTrackSolver:
         T_amb: float = 300.0,
         use_optics: bool = True,
         enforce_volume: bool = True,
+        pc_midpoint: bool = False,
+        cold_dilate_cells: int = 4,
         use_amp: bool = True,
         device: str | None = None,
     ):
@@ -184,10 +224,12 @@ class HybridSingleTrackSolver:
         self.T_amb = float(T_amb)
         self.use_optics = bool(use_optics)
         self.enforce_volume = bool(enforce_volume)
+        self.pc_midpoint = bool(pc_midpoint)
+        self.cold_dilate_cells = int(cold_dilate_cells)
         self.use_amp = bool(use_amp and self.device.type == "cuda" and torch.cuda.is_bf16_supported())
         self.enthalpy = EnthalpyConverterTorch(material, T_amb=T_amb, device=str(self.device))
 
-        # Cached Warp GPU buffers for Stage-1 exact PLIC ray tracing
+        self._prev_eta: float | None = None
         self._wp_shape: tuple[int, int, int] | None = None
         self._wp_phi = None
         self._wp_fl = None
@@ -262,7 +304,6 @@ class HybridSingleTrackSolver:
             info["backend"] = "warp_gpu"
             return q_vol, info
 
-        # CPU fallback if CUDA Warp is not available
         p_cell, info = trace_keyhole_rays(
             phi=phi.astype(np.float64),
             dx=self.dx, dy=self.dx, dz=self.dx,
@@ -274,6 +315,37 @@ class HybridSingleTrackSolver:
         q_vol = (p_cell / (self.dx ** 3)).astype(np.float32)
         info["backend"] = "cpu"
         return q_vol, info
+
+    def _run_window_model(
+        self,
+        feats_np: np.ndarray,
+        cond_np: np.ndarray,
+        phi_w: np.ndarray,
+        cold_mask_w: np.ndarray,
+        speed_m_s: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        x_t = torch.from_numpy(feats_np[None]).to(self.device)
+        cond_t = torch.from_numpy(cond_np[None]).to(self.device)
+        freeze_t = torch.from_numpy(cold_mask_w[None, None]).to(self.device)
+        mobile_t = 1.0 - freeze_t
+        target_vol_t = (torch.from_numpy(phi_w[None, None]).to(self.device) * mobile_t).sum(dim=(1, 2, 3, 4), keepdim=True)
+
+        with torch.amp.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.use_amp):
+            pred = self.model(
+                x_t, cond_t,
+                enforce_volume=self.enforce_volume,
+                target_vol=target_vol_t,
+                freeze_cold_mask=freeze_t,
+            )
+        phi_next_w = torch.clamp(pred["phi_next"][0, 0].float(), 0.0, 1.0).cpu().numpy().astype(np.float32)
+        T_next_t = self.enthalpy.H_norm_to_temp(pred["H_norm_next"][0, 0].float())
+        T_next_w = torch.clamp(T_next_t, self.T_amb, 7500.0).cpu().numpy().astype(np.float32)
+        T_next_w = np.where(phi_next_w < 0.02, float(self.T_amb), T_next_w).astype(np.float32)
+
+        v_ref = max(abs(float(speed_m_s)), 0.5)
+        u_next_w = (pred["u_norm_next"][0].float().cpu().numpy() * v_ref).astype(np.float32)
+        u_next_w = np.where(phi_next_w[None] < 0.02, 0.0, u_next_w).astype(np.float32)
+        return phi_next_w, T_next_w, u_next_w
 
     @torch.no_grad()
     def step(
@@ -293,7 +365,7 @@ class HybridSingleTrackSolver:
         t0 = time.perf_counter()
         nx, ny, nz = phi.shape
 
-        # Stage 1: Exact multi-bounce PLIC ray tracing
+        # Stage 1: Exact multi-bounce PLIC ray tracing at step start
         if q_laser_override is not None:
             q_laser = np.asarray(q_laser_override, dtype=np.float32)
             laser_info = {"effective_absorptivity": float(q_laser.sum() * (self.dx ** 3) / max(power_w, 1e-12)),
@@ -302,7 +374,7 @@ class HybridSingleTrackSolver:
             q_laser, laser_info = self.compute_exact_laser_source(phi, T, beam_x_m, beam_y_m, power_w)
         t_opt = time.perf_counter()
 
-        # Stage 2: Beam-centered moving active window -> OS-GeoTransolver3D
+        # Stage 2: Beam-centered moving active window extraction
         phi_w = extract_moving_window_np(phi, self.n_metal, beam_x_m, self.dx, self.spec, pad_below=1.0, pad_above=0.0)
         T_w = extract_moving_window_np(T, self.n_metal, beam_x_m, self.dx, self.spec, pad_below=self.T_amb, pad_above=self.T_amb, pad_side=self.T_amb)
         u_w = extract_moving_window_np(u, self.n_metal, beam_x_m, self.dx, self.spec, pad_below=0.0, pad_above=0.0, pad_side=0.0)
@@ -324,36 +396,54 @@ class HybridSingleTrackSolver:
             material=self.material,
         )
 
-        # Cold undisturbed substrate / cold powder mobility mask (strictly static far from heat)
+        # Dilated cold static mask (keeps cold substrate 4 cells ahead of keyhole unlocked!)
         sub_mask_w = feats_np[4] > 0.5
-        cold_mask_w = (
-            (sub_mask_w | (pw_w > 0.5))
-            & (T_w < 0.85 * float(self.material.T_sol))
-            & (q_w <= 1e-6)
-        ).astype(np.float32)
+        cold_mask_w = compute_dilated_cold_mask_np(
+            sub_mask_w, pw_w, T_w, q_w, float(self.material.T_sol), dilate_cells=self.cold_dilate_cells
+        )
 
-        x_t = torch.from_numpy(feats_np[None]).to(self.device)
-        cond_t = torch.from_numpy(cond_np[None]).to(self.device)
-        freeze_t = torch.from_numpy(cold_mask_w[None, None]).to(self.device)
-        mobile_t = 1.0 - freeze_t
-        target_vol_t = (torch.from_numpy(phi_w[None, None]).to(self.device) * mobile_t).sum(dim=(1, 2, 3, 4), keepdim=True)
+        # Pillar 2: Optional Predictor-Corrector Optics-Split Midpoint Integration (PC-OS)
+        eta_mid = float(laser_info.get("effective_absorptivity", 0.0))
+        q_eff_w = q_w
+        if self.pc_midpoint and self.use_optics and float(power_w) > 1e-6 and q_laser_override is None:
+            # 2a. Predictor step to estimate step-end / midpoint geometry & temperature
+            phi_p_w, T_p_w, _ = self._run_window_model(feats_np, cond_np, phi_w, cold_mask_w, speed_m_s)
+            phi_mid_w = 0.5 * (phi_w + phi_p_w)
+            T_mid_w = 0.5 * (T_w + T_p_w)
+            phi_mid = scatter_moving_window_np(phi, phi_mid_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
+            T_mid = scatter_moving_window_np(T, T_mid_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
 
-        with torch.amp.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.use_amp):
-            pred = self.model(
-                x_t, cond_t,
-                enforce_volume=self.enforce_volume,
-                target_vol=target_vol_t,
-                freeze_cold_mask=freeze_t,
+            # 2b. Exact GPU Warp PLIC ray tracing + exact HK evaporative thermostat at midpoint!
+            bx_mid = float(beam_x_m) + 0.5 * float(speed_m_s) * float(dt_macro_s)
+            q_mid, mid_info = self.compute_exact_laser_source(phi_mid, T_mid, bx_mid, beam_y_m, power_w)
+            eta_mid = float(mid_info.get("effective_absorptivity", eta_mid))
+            q_mid_w = extract_moving_window_np(q_mid, self.n_metal, beam_x_m, self.dx, self.spec)
+            q_eff_w = 0.5 * (q_w + q_mid_w)
+
+            # Update channels 5 (q_laser), 6 (P_recoil), 7 (q_evap) using Heun midpoint exact physics
+            H_amb = float(material_enthalpy_unclamped(self.material, np.array([self.T_amb]))[0])
+            H_liq = float(material_enthalpy_unclamped(self.material, np.array([self.material.T_liq]))[0])
+            H_melt = max(H_liq - H_amb, 1.0e6)
+            feats_corr = feats_np.copy()
+            feats_corr[5] = np.log1p(np.maximum(q_eff_w.astype(np.float64), 0.0) * float(dt_macro_s) / H_melt).astype(np.float32)
+
+            surf_mid = (phi_mid_w >= 0.05) & (T_mid_w >= float(self.material.T_liq))
+            p_rec_m = np.zeros_like(T_mid_w, dtype=np.float64)
+            q_ev_m = np.zeros_like(T_mid_w, dtype=np.float64)
+            if surf_mid.any():
+                T_s = T_mid_w[surf_mid].astype(np.float64)
+                p_rec_m[surf_mid] = recoil_pressure(T_s, T_boil=self.T_boil, L_vap=self.L_vap, M=self.M_mol)
+                q_ev_m[surf_mid] = evaporative_heat_flux(T_s, beta=self.evap_factor, T_boil=self.T_boil, L_vap=self.L_vap, M=self.M_mol)
+            p_cap_ref = 1.5 / max(float(self.laser_params.r0_m), 1e-6)
+            feats_corr[6] = 0.5 * (feats_np[6] + np.log1p(np.maximum(p_rec_m, 0.0) / p_cap_ref).astype(np.float32))
+            feats_corr[7] = 0.5 * (feats_np[7] + np.log1p(np.maximum(q_ev_m, 0.0) * float(dt_macro_s) / (self.dx * H_melt)).astype(np.float32))
+            # Refresh dilated cold mask to include newly irradiated midpoint cells
+            cold_mask_w = compute_dilated_cold_mask_np(
+                sub_mask_w, pw_w, T_w, q_eff_w, float(self.material.T_sol), dilate_cells=self.cold_dilate_cells
             )
-        phi_next_w = torch.clamp(pred["phi_next"][0, 0].float(), 0.0, 1.0).cpu().numpy().astype(np.float32)
-        T_next_t = self.enthalpy.H_norm_to_temp(pred["H_norm_next"][0, 0].float())
-        T_next_w = torch.clamp(T_next_t, self.T_amb, 7500.0).cpu().numpy().astype(np.float32)
-        # Keep pure void cells cleanly at ambient temperature to avoid spurious gas heat drift
-        T_next_w = np.where(phi_next_w < 0.02, float(self.T_amb), T_next_w).astype(np.float32)
-
-        v_ref = max(abs(float(speed_m_s)), 0.5)
-        u_next_w = (pred["u_norm_next"][0].float().cpu().numpy() * v_ref).astype(np.float32)
-        u_next_w = np.where(phi_next_w[None] < 0.02, 0.0, u_next_w).astype(np.float32)
+            phi_next_w, T_next_w, u_next_w = self._run_window_model(feats_corr, cond_np, phi_w, cold_mask_w, speed_m_s)
+        else:
+            phi_next_w, T_next_w, u_next_w = self._run_window_model(feats_np, cond_np, phi_w, cold_mask_w, speed_m_s)
 
         phi_next = scatter_moving_window_np(phi, phi_next_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
         T_next = scatter_moving_window_np(T, T_next_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
@@ -362,12 +452,10 @@ class HybridSingleTrackSolver:
         # Pin bottom 2 substrate layers identically to CFD Gate 2
         phi_next[:, :, :2] = phi[:, :, :2]
         u_next[:, :, :, :2] = 0.0
-
-        # Monotonic unmelted powder decay once heated above solidus
         unmelted_next = unmelted_powder & (T_next < float(self.material.T_sol)) & (phi_next > 0.05)
         t_ai = time.perf_counter()
 
-        # Stage 3: Far-field 3D thermal conduction outside the active window
+        # Stage 3: GPU PyTorch far-field 3D thermal conduction outside the active window (< 1 ms!)
         ix0, iy0, iz0 = window_bounds((nx, ny, nz), self.n_metal, beam_x_m, self.dx, self.spec)
         wx, wy, wz = self.spec.shape
         active_global = np.zeros((nx, ny, nz), dtype=bool)
@@ -376,17 +464,35 @@ class HybridSingleTrackSolver:
         gz0, gz1 = max(0, iz0), min(nz, iz0 + wz)
         if gx1 > gx0 and gy1 > gy0 and gz1 > gz0:
             active_global[gx0:gx1, gy0:gy1, gz0:gz1] = True
-        T_next = farfield_thermal_conduction_np(
+        T_next = farfield_thermal_conduction_torch(
             phi=phi_next, T=T_next, material=self.material,
             dx=self.dx, dt_macro_s=dt_macro_s, active_mask=active_global,
-            half_y=self.half_y, T_amb=self.T_amb,
+            device=self.device, T_amb=self.T_amb,
         )
         t_end = time.perf_counter()
 
+        # Pillar 4: Zero-GT online physics self-audit residuals for PR-AHS escalation
+        cell_vol = self.dx ** 3
+        H_before = material_enthalpy_unclamped(self.material, T_w.astype(np.float64))
+        H_after = material_enthalpy_unclamped(self.material, T_next_w.astype(np.float64))
+        dE_win_J = float(((phi_next_w * H_after) - (phi_w * H_before)).sum()) * cell_vol
+        E_laser_J = float(q_eff_w.sum()) * cell_vol * float(dt_macro_s)
+        eps_E = abs(dE_win_J - E_laser_J) / max(abs(E_laser_J), 1e-12) if E_laser_J > 1e-12 else 0.0
+        eta_now = float(laser_info.get("effective_absorptivity", 0.0))
+        delta_eta = abs(eta_now - self._prev_eta) if self._prev_eta is not None else 0.0
+        self._prev_eta = eta_now
+        throat_cells = estimate_keyhole_throat_cells(phi_next, self.n_metal, half_y=self.half_y)
+        escalate_flag = bool((eps_E > 0.50) or (delta_eta > 0.15) or (0.0 < throat_cells <= 2.0))
+
         diag = {
-            "eta_eff": float(laser_info.get("effective_absorptivity", 0.0)),
+            "eta_eff": eta_now,
+            "eta_mid": eta_mid,
             "max_bounces": int(laser_info.get("max_bounces_observed", 0)),
             "optics_backend": str(laser_info.get("backend", "unknown")),
+            "eps_E": float(eps_E),
+            "delta_eta": float(delta_eta),
+            "throat_min_cells": float(throat_cells),
+            "escalate_flag": escalate_flag,
             "t_optics_ms": (t_opt - t0) * 1e3,
             "t_ai_ms": (t_ai - t_opt) * 1e3,
             "t_farfield_ms": (t_end - t_ai) * 1e3,
@@ -405,10 +511,8 @@ class HybridSingleTrackSolver:
         initial_unmelted_powder: np.ndarray | None = None,
         store_frames: bool = False,
     ) -> dict:
-        """Pure autoregressive blind rollout across a sequence of macro-steps.
-
-        Each entry in `schedule` has keys: `t_us`, `beam_x_m`, `beam_y_m`, `power_w`.
-        """
+        """Pure autoregressive blind rollout across a sequence of macro-steps."""
+        self._prev_eta = None
         phi = np.asarray(phi0, dtype=np.float32).copy()
         T = np.asarray(T0, dtype=np.float32).copy()
         u = np.asarray(u0, dtype=np.float32).copy()

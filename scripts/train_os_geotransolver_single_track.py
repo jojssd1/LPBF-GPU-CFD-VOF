@@ -39,6 +39,7 @@ from lpbf_ai.features import (
     sdf_to_phi_torch,
 )
 from lpbf_ai.transolver3d import OSGeoTransolver3D, UNet3DBaseline
+from lpbf_ai.optikin import OptiKinTransolver3D, compute_dilated_cold_mask_np
 from lpbf_ai.physics_losses import OSGeoTransolverLoss
 from lpbf_ai.hybrid_rollout import HybridSingleTrackSolver, compute_melt_and_keyhole_metrics
 
@@ -196,11 +197,9 @@ class SingleTrackWindowDataset(Dataset):
             dt_macro_s=dt_macro, dx=dx, evap_factor=s0["evap_factor"], material=self.material,
         )
         sub_mask_w = x[4] > 0.5
-        cold_mask = (
-            (sub_mask_w | (pw_w > 0.5))
-            & (T_w < 0.85 * float(self.material.T_sol))
-            & (q_w <= 1e-6)
-        ).astype(np.float32)[None]
+        cold_mask = compute_dilated_cold_mask_np(
+            sub_mask_w, pw_w, T_w, q_w, float(self.material.T_sol), dilate_cells=4
+        )[None]
 
         tgt1 = self._pack_target_on_window(s1, bx, n_metal, dx, s0["speed_m_s"])
         return {
@@ -265,11 +264,18 @@ class SingleTrackWindowDataset(Dataset):
         return out
 
 
-def build_model(args, spec: WindowSpec) -> torch.nn.Module:
+def build_model(args, spec: WindowSpec, half_y: bool = True) -> torch.nn.Module:
     if args.ablation == "unet3d":
         return UNet3DBaseline(
             in_ch=16, cond_in=6, base_ch=args.stem_ch,
             sdf_band_cells=spec.sdf_band_cells, sdf_sharpness=spec.sdf_sharpness,
+        )
+    if args.ablation == "optikin":
+        return OptiKinTransolver3D(
+            in_ch=16, cond_in=6, stem_ch=args.stem_ch,
+            dim=args.dim, depth=args.depth, heads=args.heads, n_slices=args.n_slices,
+            sdf_band_cells=spec.sdf_band_cells, sdf_sharpness=spec.sdf_sharpness,
+            half_y=half_y,
         )
     return OSGeoTransolver3D(
         in_ch=16, cond_in=6, stem_ch=args.stem_ch,
@@ -372,7 +378,9 @@ def main() -> int:
     ap.add_argument("--out-dir", required=True, help="Output directory for checkpoints, metrics, and figures")
     ap.add_argument("--train-end-us", type=float, default=500.0,
                     help="Level-1 temporal split: train on t <= train_end_us, blind rollout on t > train_end_us")
-    ap.add_argument("--ablation", choices=("os_geotransolver", "no_optics", "unet3d"), default="os_geotransolver")
+    ap.add_argument("--ablation", choices=("os_geotransolver", "optikin", "no_optics", "unet3d"), default="optikin")
+    ap.add_argument("--pc-midpoint", action="store_true",
+                    help="Enable Pillar-2 PC-OS Predictor-Corrector midpoint optics integration during blind rollout")
     # Window geometry (multiples of 4)
     ap.add_argument("--wx-back", type=int, default=48)
     ap.add_argument("--wx-front", type=int, default=16)
@@ -438,9 +446,9 @@ def main() -> int:
     ds = SingleTrackWindowDataset(train_seqs, material, spec, use_optics=use_optics, augment_noise=True)
     loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=False)
 
-    model = build_model(args, spec).to(device)
-    n_params = sum(p.numel() for p in model.parameters())
     half_y = train_seqs[0][0][0]["half_y"]
+    model = build_model(args, spec, half_y=half_y).to(device)
+    n_params = sum(p.numel() for p in model.parameters())
     criterion = OSGeoTransolverLoss(half_y=half_y).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs), eta_min=args.lr * 0.05)
@@ -531,14 +539,16 @@ def main() -> int:
             )
 
     train_wall_s = time.perf_counter() - t_train0
-    ckpt_path = out_dir / f"checkpoint_{args.ablation}.pt"
+    tag = f"{args.ablation}_pc" if args.pc_midpoint else args.ablation
+    ckpt_path = out_dir / f"checkpoint_{tag}.pt"
     torch.save({
         "model_state_dict": model.state_dict(),
         "ablation": args.ablation,
+        "pc_midpoint": bool(args.pc_midpoint),
         "window_spec": spec.__dict__,
         "model_kwargs": {
             "stem_ch": args.stem_ch, "dim": args.dim, "depth": args.depth,
-            "heads": args.heads, "n_slices": args.n_slices,
+            "heads": args.heads, "n_slices": args.n_slices, "half_y": half_y,
         },
         "train_wall_s": train_wall_s,
     }, ckpt_path)
@@ -570,6 +580,7 @@ def main() -> int:
             evap_factor=s0["evap_factor"],
             use_optics=use_optics,
             enforce_volume=True,
+            pc_midpoint=bool(args.pc_midpoint),
             device=str(device),
         )
         schedule = [
@@ -639,19 +650,19 @@ def main() -> int:
         )
 
         save_rollout_comparison_figure(
-            out_dir / f"blind_rollout_{args.ablation}.png",
+            out_dir / f"blind_rollout_{tag}.png",
             gt_snap=gt_last, pred_phi=phi_pr, pred_T=T_pr,
             gt_hist=gt_hist, pred_hist=pred_hist,
             dx_um=s0["dx"] * 1e6, n_metal=s0["n_metal"],
             T_liq=float(material.T_liq),
-            title_prefix=f"{args.ablation} Blind Rollout",
+            title_prefix=f"{tag} Blind Rollout",
         )
 
-    (out_dir / f"metrics_{args.ablation}.json").write_text(
+    (out_dir / f"metrics_{tag}.json").write_text(
         json.dumps({"summary": eval_summary, "train_log": train_log}, indent=2),
         encoding="utf-8",
     )
-    print(f"[Saved] checkpoint -> {ckpt_path} | metrics -> {out_dir / f'metrics_{args.ablation}.json'}")
+    print(f"[Saved] checkpoint -> {ckpt_path} | metrics -> {out_dir / f'metrics_{tag}.json'}")
     return 0
 
 

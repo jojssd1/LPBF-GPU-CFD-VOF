@@ -21,14 +21,18 @@ from lpbf_ai import (
     HybridSingleTrackSolver,
     OSGeoTransolver3D,
     OSGeoTransolverLoss,
+    OptiKinTransolver3D,
     UNet3DBaseline,
     WindowSpec,
     build_condition_vector_np,
     build_window_features_np,
+    compute_dilated_cold_mask_np,
     extract_moving_window_np,
+    helmholtz_velocity_3d,
     phi_to_narrow_sdf,
     scatter_moving_window_np,
     sdf_to_phi_torch,
+    semi_lagrangian_advect_3d,
     volume_conserving_shift_sdf,
 )
 from lpbf_ai.physics_losses import discrete_divergence_3d
@@ -161,6 +165,7 @@ def test_model_and_loss_backward_and_zero_divergence():
 
     for model in (
         OSGeoTransolver3D(in_ch=16, cond_in=6, stem_ch=16, dim=32, depth=2, heads=4, n_slices=16),
+        OptiKinTransolver3D(in_ch=16, cond_in=6, stem_ch=16, dim=32, depth=2, heads=4, n_slices=16, half_y=True),
         UNet3DBaseline(in_ch=16, cond_in=6, base_ch=16),
     ):
         pred = model(x, cond, enforce_volume=False, freeze_cold_mask=fmask)
@@ -171,6 +176,62 @@ def test_model_and_loss_backward_and_zero_divergence():
         loss.backward()
         grad_norms = [p.grad.norm().item() for p in model.parameters() if p.grad is not None]
         assert len(grad_norms) > 0 and all(np.isfinite(g) for g in grad_norms)
+
+
+def test_semi_lagrangian_advect_3d_exact_shift():
+    """Pillar 1B: semi_lagrangian_advect_3d is exact on linear SDF planes and preserves high-CFL centroids."""
+    wx, wy, wz = 20, 20, 20
+    ix = torch.arange(wx, dtype=torch.float32).view(1, 1, wx, 1, 1).expand(1, 1, wx, wy, wz)
+    iy = torch.arange(wy, dtype=torch.float32).view(1, 1, 1, wy, 1).expand(1, 1, wx, wy, wz)
+    iz = torch.arange(wz, dtype=torch.float32).view(1, 1, 1, 1, wz).expand(1, 1, wx, wy, wz)
+    disp = torch.zeros(1, 3, wx, wy, wz)
+    disp[:, 0] = 2.5
+    disp[:, 1] = 1.5
+    disp[:, 2] = -3.0
+
+    # 1. Exact machine-precision shift on a linear 3D signed-distance plane
+    sdf_lin = 0.6 * ix - 0.3 * iy + 0.7 * iz
+    adv_lin = semi_lagrangian_advect_3d(sdf_lin, disp, half_y=True)
+    exp_lin = 0.6 * (ix - 2.5) - 0.3 * (iy - 1.5) + 0.7 * (iz + 3.0)
+    err_lin = float((adv_lin[:, :, 4:-4, 3:-3, 4:-4] - exp_lin[:, :, 4:-4, 3:-3, 4:-4]).abs().max().item())
+    assert err_lin < 1.0e-5, f"Linear SDF semi-Lagrangian shift not exact: {err_lin:.3e}"
+
+    # 2. High-CFL Gaussian centroid shift check (interior)
+    blob = torch.exp(-((ix - 8.0) ** 2 + (iy - 8.0) ** 2 + (iz - 12.0) ** 2) / 6.0)
+    adv = semi_lagrangian_advect_3d(blob, disp, half_y=False)
+    w = adv[0, 0]
+    cx = float((w * ix[0, 0]).sum() / w.sum())
+    cy = float((w * iy[0, 0]).sum() / w.sum())
+    cz = float((w * iz[0, 0]).sum() / w.sum())
+    assert abs(cx - 10.5) < 0.01 and abs(cy - 9.5) < 0.01 and abs(cz - 9.0) < 0.01
+
+
+def test_helmholtz_velocity_exact_machine_zero_divergence():
+    """Pillar 3A: curl_h(psi) satisfies discrete_divergence_3d == 0 to FP32 precision including j=0."""
+    torch.manual_seed(7)
+    wx, wy, wz = 16, 10, 16
+    psi = torch.randn(2, 3, wx, wy, wz)
+    chi = torch.randn(2, 1, wx, wy, wz)
+    sdf = torch.full((2, 1, wx, wy, wz), 4.0)  # bulk liquid everywhere
+    _, u_sol = helmholtz_velocity_3d(psi, chi, sdf, half_y=True)
+    div = discrete_divergence_3d(u_sol, half_y=True)
+    # Interior (2:-2 away from replicate boundary pads, INCLUDING j=0 mirror centerline!)
+    max_div = float(div[:, :, 2:-2, :-2, 2:-2].abs().max().item())
+    assert max_div < 1.0e-5, f"Curl-Helmholtz solenoidal divergence non-zero: {max_div:.3e}"
+
+
+def test_dilated_cold_mask_unlocks_keyhole_tip():
+    """Dilated cold mask keeps substrate 4 cells ahead of keyhole tip mobile while freezing far field."""
+    sub = np.ones((24, 12, 24), dtype=bool)
+    pw = np.zeros((24, 12, 24), dtype=np.float32)
+    T = np.full((24, 12, 24), 300.0, dtype=np.float32)
+    q = np.zeros((24, 12, 24), dtype=np.float32)
+    q[12, 0, 16] = 1.0e15
+    cold = compute_dilated_cold_mask_np(sub, pw, T, q, T_sol=1878.0, dilate_cells=4)
+    # 3 cells below heated tip must be UNLOCKED (cold == 0)
+    assert cold[12, 0, 13] == 0.0
+    # Far substrate corner must stay FROZEN (cold == 1)
+    assert cold[0, 11, 0] == 1.0
 
 
 def test_end_to_end_cfd_snapshots_train_and_hybrid_rollout(tmp_path: Path):
