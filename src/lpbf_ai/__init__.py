@@ -34,6 +34,17 @@ from .dual_manifold import (
     compute_surface_geometry_torch,
     compute_surface_geometry_and_forces_torch,
 )
+from .neural_ns import (
+    MimeticDualManifoldNS,
+    ExactWarpTransportEngine,
+    NeuralNSSolver,
+    build_local_ns_features_torch,
+    build_universal_ns_cond,
+    compute_edge_free_masks,
+    mimetic_curl_mac_3d,
+    mac_divergence_3d,
+    universal_velocity_scale,
+)
 from .physics_losses import OSGeoTransolverLoss
 from .hybrid_rollout import HybridSingleTrackSolver, WarpCFDEscalator
 
@@ -52,6 +63,15 @@ __all__ = [
     "OptiKinTransolver3D",
     "StrangOptiKinTransolver3D",
     "DualManifoldTransolver3D",
+    "MimeticDualManifoldNS",
+    "ExactWarpTransportEngine",
+    "NeuralNSSolver",
+    "build_local_ns_features_torch",
+    "build_universal_ns_cond",
+    "compute_edge_free_masks",
+    "mimetic_curl_mac_3d",
+    "mac_divergence_3d",
+    "universal_velocity_scale",
     "ExactThermalStrangStep",
     "interface_area_density_torch",
     "compute_surface_geometry_torch",
