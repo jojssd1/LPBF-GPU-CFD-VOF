@@ -268,6 +268,10 @@ def main() -> int:
                     help="Export ParaView-readable VTK frames + case.pvd into this directory")
     ap.add_argument("--vtk-stride", type=int, default=20,
                     help="Export one VTK frame every N steps (default: 20)")
+    ap.add_argument("--ai-snapshot-dir", default=None,
+                    help="Export compact float32 .npz snapshots (phi, T, u_cell, q_laser) for OS-GeoTransolver training")
+    ap.add_argument("--ai-snapshot-us", type=float, default=4.0,
+                    help="Physical time interval [us] between AI training snapshots (default: 4.0)")
     ap.add_argument("--diag-csv", default=None,
                     help="Write per-step force/energy/conservation diagnostics to CSV")
     ap.add_argument("--sigma", type=float, default=None,
@@ -631,6 +635,58 @@ def main() -> int:
             write_paraview_vtk(frame0, centers, phi, T, p, u, fl0, material, nx, ny, nz, dx)
             vtk_frames.append((0.0, frame0.name))
 
+    ai_snap_dir = Path(args.ai_snapshot_dir).resolve() if args.ai_snapshot_dir else None
+    ai_snap_dt_s = float(args.ai_snapshot_us) * 1e-6
+    if ai_snap_dir is not None and not (math.isfinite(ai_snap_dt_s) and ai_snap_dt_s > 0.0):
+        raise ValueError(f"--ai-snapshot-us must be finite and positive, got {args.ai_snapshot_us}")
+    ai_snap_idx = 0
+    ai_snap_next_s = ai_snap_dt_s
+    ai_snap_manifest: list[dict] = []
+
+    def _save_ai_snapshot(snap_idx: int, step_i: int, t_val_s: float, bx_m: float, by_m: float,
+                          p_w: float, phi_arr: np.ndarray, T_arr: np.ndarray, u_tup, q_vol_arr: np.ndarray):
+        ux_c = 0.5 * (u_tup[0][:-1, :, :] + u_tup[0][1:, :, :])
+        uy_c = 0.5 * (u_tup[1][:, :-1, :] + u_tup[1][:, 1:, :])
+        uz_c = 0.5 * (u_tup[2][:, :, :-1] + u_tup[2][:, :, 1:])
+        fname = f"snap_{snap_idx:05d}.npz"
+        np.savez(
+            ai_snap_dir / fname,
+            phi=np.asarray(phi_arr, dtype=np.float32),
+            T=np.asarray(T_arr, dtype=np.float32),
+            u=np.stack([ux_c, uy_c, uz_c], axis=0).astype(np.float32),
+            q_laser=np.asarray(q_vol_arr, dtype=np.float32),
+            step=np.int64(step_i),
+            t_s=np.float64(t_val_s),
+            beam_x_m=np.float64(bx_m),
+            beam_y_m=np.float64(by_m),
+            power_w=np.float64(p_w),
+            dx=np.float64(dx),
+            n_metal=np.int32(n_metal),
+            half_y=np.int32(1 if args.half_y else 0),
+            r0_m=np.float64(r0_m),
+            speed_m_s=np.float64(speed_m_s),
+            T_sol=np.float64(material.T_sol),
+            T_liq=np.float64(material.T_liq),
+            T_boil=np.float64(flow_cfg.T_boil_K),
+            L_vap=np.float64(flow_cfg.L_vap_J_per_kg),
+            M_mol=np.float64(flow_cfg.M_mol_kg_per_mol),
+            evap_factor=np.float64(flow_cfg.evap_factor),
+        )
+        ai_snap_manifest.append({
+            "file": fname, "index": snap_idx, "step": int(step_i),
+            "t_us": float(t_val_s * 1e6), "beam_x_um": float(bx_m * 1e6),
+            "beam_y_um": float(by_m * 1e6), "power_W": float(p_w),
+        })
+
+    if ai_snap_dir is not None:
+        ai_snap_dir.mkdir(parents=True, exist_ok=True)
+        bx0_init, by0_init, p0_init = (
+            eval_scan_path(scan_path_data, 0.0) if scan_path_data is not None
+            else (x0_beam, y0_beam, float(power_w))
+        )
+        _save_ai_snapshot(0, 0, 0.0, bx0_init, by0_init, p0_init, phi, T, u, np.zeros((nx, ny, nz), dtype=np.float32))
+        ai_snap_idx = 1
+
     diag_rows: list[dict] = []
     diag_csv = Path(args.diag_csv).resolve() if args.diag_csv else None
     diag_header_written = False
@@ -699,6 +755,7 @@ def main() -> int:
         is_last = (t_sim_next >= target_time_s - time_tol or step >= max_steps_cap) if args.adaptive_dt else (step == args.steps)
         do_audit = (step == 1 or is_last or (step % audit_stride == 0))
         do_vtk = (vtk_dir is not None and (step % max(1, args.vtk_stride) == 0 or is_last))
+        do_ai_snap = (ai_snap_dir is not None and (t_sim_next >= ai_snap_next_s - time_tol or is_last))
         need_full = do_audit
 
         if gpu_state is not None:
@@ -709,8 +766,8 @@ def main() -> int:
                 need_full_diag=need_full,
             )
             t_sim = t_sim_next
-            has_host_snapshot = do_vtk
-            if do_vtk:
+            has_host_snapshot = bool(do_vtk or do_ai_snap)
+            if do_vtk or do_ai_snap:
                 phi, T, fl, u, p = gpu_state.snapshot_to_numpy()
             elif do_audit:
                 phi = gpu_state.phi.numpy().reshape(gpu_state.shape)
@@ -890,6 +947,17 @@ def main() -> int:
                                nx, ny, nz, dx)
             vtk_frames.append((t_sim, frame.name))
 
+        if do_ai_snap:
+            if gpu_state is not None:
+                q_snap = gpu_state.q_laser_vol.numpy().reshape((nx, ny, nz))
+            else:
+                q_snap = np.zeros((nx, ny, nz), dtype=np.float32)
+            p_step_w = float(step_laser.power_w) if step_laser is not None else 0.0
+            _save_ai_snapshot(ai_snap_idx, step, t_sim, bx, by, p_step_w, phi, T, u, q_snap)
+            ai_snap_idx += 1
+            while ai_snap_next_s <= t_sim + time_tol:
+                ai_snap_next_s += ai_snap_dt_s
+
         if args.adaptive_dt:
             rate = diag.get("momentum_rate_s", diag["u_max_m_s"] / dx)
             dt_cand = float(args.cfl_target) / max(rate, 1e-12)
@@ -904,6 +972,23 @@ def main() -> int:
                 f"div={div_val:.2e} | dV/V={v_drift:.2e}",
                 flush=True,
             )
+
+    if ai_snap_dir is not None:
+        (ai_snap_dir / "manifest.json").write_text(
+            json.dumps({
+                "config": Path(args.config).name,
+                "card": Path(card_path).name,
+                "shape": [nx, ny, nz],
+                "dx_um": float(args.dx_um),
+                "n_metal": int(n_metal),
+                "half_y": bool(args.half_y),
+                "ai_snapshot_us": float(args.ai_snapshot_us),
+                "n_snapshots": len(ai_snap_manifest),
+                "snapshots": ai_snap_manifest,
+            }, indent=2),
+            encoding="utf-8",
+        )
+        print(f"[AI Snapshots] {len(ai_snap_manifest)} frames -> {ai_snap_dir}")
 
     if gpu_state is not None:
         if not has_host_snapshot:

@@ -1,0 +1,40 @@
+"""LPBF Physics-AI module: Optics-Split GeoTransolver (OS-GeoTransolver, Scheme A).
+
+Provides a strictly zero-global-coordinate, moving-window 3D hybrid neural-physics
+solver for single-track LPBF keyhole melt-pool evolution:
+  - Stage 1: Exact GPU Warp PLIC 16-bounce ray tracing + Anisimov/HK source fields
+  - Stage 2: Geometry-Aware Stem + Transolver++ Eidetic Physics-Attention predicting
+             narrow-band SDF increments (Scheme A), enthalpy increments, and velocity
+  - Stage 3: Differentiable narrow-band volume conservation projection + GPU far-field
+             3D thermal conduction tail
+"""
+from .features import (
+    WindowSpec,
+    phi_to_narrow_sdf,
+    sdf_to_phi_torch,
+    volume_conserving_shift_sdf,
+    extract_moving_window_np,
+    scatter_moving_window_np,
+    build_window_features_np,
+    build_condition_vector_np,
+    EnthalpyConverterTorch,
+)
+from .transolver3d import OSGeoTransolver3D, UNet3DBaseline
+from .physics_losses import OSGeoTransolverLoss
+from .hybrid_rollout import HybridSingleTrackSolver
+
+__all__ = [
+    "WindowSpec",
+    "phi_to_narrow_sdf",
+    "sdf_to_phi_torch",
+    "volume_conserving_shift_sdf",
+    "extract_moving_window_np",
+    "scatter_moving_window_np",
+    "build_window_features_np",
+    "build_condition_vector_np",
+    "EnthalpyConverterTorch",
+    "OSGeoTransolver3D",
+    "UNet3DBaseline",
+    "OSGeoTransolverLoss",
+    "HybridSingleTrackSolver",
+]
