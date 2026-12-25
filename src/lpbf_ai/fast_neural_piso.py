@@ -710,12 +710,17 @@ class CUDAGraphNeuralPoissonRunner:
         self.half_y = bool(half_y)
         self.bucket_mult = int(bucket_mult)
         self._graphs: dict[tuple[int, int, int, int, bool], dict[str, Any]] = {}
+        self._graph_pool = torch.cuda.graph_pool_handle() if torch.cuda.is_available() else None
 
     def _get_or_capture(self, bx: int, by: int, bz: int, n_iters: int, warm: bool, device: torch.device) -> dict[str, Any]:
         key = (int(bx), int(by), int(bz), int(n_iters), bool(warm))
         entry = self._graphs.get(key)
         if entry is not None:
             return entry
+
+        if wp is not None:
+            wp.synchronize()
+        torch.cuda.synchronize(device=device)
 
         # Static persistent CUDA tensors for graph capture & replay
         cx_buf = torch.zeros((1, 1, bx - 1, by, bz), device=device, dtype=torch.float32)
@@ -739,13 +744,15 @@ class CUDAGraphNeuralPoissonRunner:
                     n_iters=n_iters, amp_dtype=self.amp_dtype, use_warm_start=warm,
                 )
         torch.cuda.current_stream(device=device).wait_stream(s)
+        torch.cuda.synchronize(device=device)
 
         g = torch.cuda.CUDAGraph()
-        with torch.no_grad(), torch.cuda.graph(g):
+        with torch.no_grad(), torch.cuda.graph(g, pool=self._graph_pool):
             p_out = _solve_graph_body(
                 self.model, cx_buf, cy_buf, cz_buf, diag_buf, b_buf, p_prev_buf, act_buf,
                 n_iters=n_iters, amp_dtype=self.amp_dtype, use_warm_start=warm,
             )
+        torch.cuda.synchronize(device=device)
 
         entry = {
             "graph": g,

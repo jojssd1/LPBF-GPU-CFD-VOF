@@ -16,6 +16,12 @@ from lpbf_ai.neural_poisson import (
     apply_gfm_poisson_3d,
     jacobi_pcg_baseline,
 )
+from lpbf_ai.neural_poisson_v5 import (
+    OpCondLinearMGv5,
+    galerkin_coarsen_7pt_3d,
+    galerkin_prolong_3d,
+    galerkin_restrict_3d,
+)
 from lpbf_ai.neural_piso import (
     NeuralPoissonProjectorHook,
     _compute_tight_bbox,
@@ -310,3 +316,51 @@ def test_unified_congruence_batch3_scale_invariance_and_viscous_assembly():
         sym = abs(float((xa * aya).sum() - (ya * axa).sum())) / max(float((xa * axa).sum().abs()), 1e-12)
         assert sym < 1e-5, f"Assembled viscous axis {axis} broke symmetry: {sym}"
         assert float((xa * axa).sum()) > 0.0
+
+
+def test_galerkin_coarsening_exact_variational_identity_and_v5_theorems():
+    """Verify A_c x_c == R A_f (P x_c) to machine precision & OpCondLinearMGv5 exact linearity/resolution scaling."""
+    torch.manual_seed(31)
+    # Test on BOTH even (24, 16, 24) AND odd-sized (21, 13, 19) irregular 3D keyhole domains!
+    for shp in [(24, 16, 24), (21, 13, 19)]:
+        cx, cy, cz, diag, active = _make_synthetic_gfm_system(B=1, Nx=shp[0], Ny=shp[1], Nz=shp[2])
+        coarse = galerkin_coarsen_7pt_3d(cx, cy, cz, diag, active)
+        xc = torch.randn_like(coarse["active"]) * coarse["active"]
+        # Direct coarse operator apply A_c x_c
+        ac_xc = apply_gfm_poisson_3d(
+            xc, coarse["cx"], coarse["cy"], coarse["cz"], coarse["diag"], coarse["active"]
+        )
+        # Variational product R (A_f (P x_c))
+        xf = galerkin_prolong_3d(xc, coarse["fine_shape"], active)
+        af_xf = apply_gfm_poisson_3d(xf, cx, cy, cz, diag, active)
+        r_af_p_xc = galerkin_restrict_3d(af_xf, coarse["pad_xyz"]) * coarse["active"]
+        rel_gal = float((ac_xc - r_af_p_xc).norm() / ac_xc.norm().clamp_min(1e-12))
+        assert rel_gal < 1e-5, f"Galerkin variational identity failed on {shp}: rel_err={rel_gal:.3e}"
+
+    # Verify OpCondLinearMGv5 exact zero fixed point, superposition linearity, and 10x scale equivariance!
+    cx, cy, cz, diag, active = _make_synthetic_gfm_system(B=1, Nx=24, Ny=16, Nz=24)
+    model = OpCondLinearMGv5(c0=12, c1=16, c2=24, c3=32, n_smooth=2, n_coarse_iters=8).eval()
+    with torch.no_grad():
+        ctx = model.encode_operator(cx, cy, cz, diag, active)
+        z0 = model.apply_precond(torch.zeros_like(active), ctx, cx, cy, cz, diag, active)
+        assert float(z0.abs().max()) == 0.0
+
+        r1 = torch.randn_like(active) * active
+        r2 = torch.randn_like(active) * active
+        a_s, b_s = -4.2, 6.7
+        z1 = model.apply_precond(r1, ctx, cx, cy, cz, diag, active)
+        z2 = model.apply_precond(r2, ctx, cx, cy, cz, diag, active)
+        z12 = model.apply_precond(a_s * r1 + b_s * r2, ctx, cx, cy, cz, diag, active)
+        rel_lin = float((z12 - (a_s * z1 + b_s * z2)).norm() / (z12.norm() + 1e-12))
+        assert rel_lin < 1e-5, f"OpCondLinearMGv5 broke exact linearity: {rel_lin:.3e}"
+
+        out1 = model.solve_iterative(r1, cx, cy, cz, diag, active, n_iters=4)
+        out10 = model.solve_iterative(10.0 * r1, cx, cy, cz, diag, active, n_iters=4)
+        rel_sc = float((out10["p"] - 10.0 * out1["p"]).norm() / (out10["p"].norm() + 1e-12))
+        assert rel_sc < 1e-5, f"OpCondLinearMGv5 broke 10x scale equivariance: {rel_sc:.3e}"
+
+        # Even UNTRAINED Epoch-0 OpCondLinearMGv5 must crush Jacobi-PCG via exact 4-level Galerkin spine!
+        _, c_fcg = model.solve_neural_fcg(r1, cx, cy, cz, diag, active, rtol=1e-6, max_iters=25)
+        _, c_jac = jacobi_pcg_baseline(r1, cx, cy, cz, diag, active, rtol=1e-6, max_iters=120)
+        assert c_fcg[-1] <= 1e-6, f"Untrained v5 FCG did not converge: {c_fcg[-1]:.3e}"
+        assert len(c_fcg) * 2 < len(c_jac), f"Untrained v5 FCG ({len(c_fcg)-1}) should be >2x faster than Jacobi ({len(c_jac)-1})!"

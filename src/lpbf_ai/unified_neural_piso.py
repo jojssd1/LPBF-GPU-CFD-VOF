@@ -74,7 +74,9 @@ from .fast_warp_transport import (
     _f32_cast_to_f64_kernel,
     _f32_cfl_face_kernel,
     _f32_limit_flux_kernel,
+    _f32_plic_area2d,
     _f32_plic_flux_kernel,
+    _f32_plic_volume,
     _f32_post_thermal_update_kernel,
     _f32_wy_cref_kernel,
     _f32_wy_update_kernel,
@@ -84,8 +86,243 @@ from .fast_warp_transport import (
 from .hybrid_rollout import WarpCFDEscalator, compute_melt_and_keyhole_metrics
 from .neural_piso import NeuralPoissonStats
 from .neural_poisson import OpCondLinearMG, apply_gfm_poisson_3d, build_matrix_stencil_features
+from .neural_poisson_v5 import OpCondLinearMGv5
 
 _DEV = "cuda:0"
+
+
+# ============================================================================
+# Exact FP32 WLS+Youngs MYC Normal + Alpha Kernel (matches vof_warp.py!)
+# ============================================================================
+if wp is not None:
+    @wp.kernel
+    def _f32_wls_youngs_normals_and_alpha_kernel(
+        phi: wp.array(dtype=wp.float32),
+        m_out: wp.array(dtype=wp.float32),
+        alpha_out: wp.array(dtype=wp.float32),
+        nx: int, ny: int, nz: int,
+        mirror_y: int, void_thr: wp.float32,
+    ):
+        """Exact FP32 port of vof_warp._interface_normals_kernel (3x3x3 WLS + Youngs) + PLIC alpha."""
+        q = wp.tid()
+        if q >= nx * ny * nz:
+            return
+        ph = wp.clamp(phi[q], wp.float32(0.0), wp.float32(1.0))
+        if ph <= wp.float32(1e-6) or ph >= wp.float32(1.0 - 1e-6):
+            m_out[3 * q + 0] = wp.float32(0.0)
+            m_out[3 * q + 1] = wp.float32(0.0)
+            m_out[3 * q + 2] = wp.float32(0.0)
+            alpha_out[q] = wp.float32(0.0)
+            return
+
+        i = q / (ny * nz)
+        rem = q - i * ny * nz
+        j = rem / nz
+        k = rem - j * nz
+
+        # Unresolved isolated sub-cell droplet check (matches vof_warp._unresolved_donor!)
+        if ph < void_thr:
+            has_res_nb = int(0)
+            if i > 0:
+                if phi[q - ny * nz] >= void_thr:
+                    has_res_nb = 1
+            if i + 1 < nx:
+                if phi[q + ny * nz] >= void_thr:
+                    has_res_nb = 1
+            if j > 0:
+                if phi[q - nz] >= void_thr:
+                    has_res_nb = 1
+            if j + 1 < ny:
+                if phi[q + nz] >= void_thr:
+                    has_res_nb = 1
+            if k > 0:
+                if phi[q - 1] >= void_thr:
+                    has_res_nb = 1
+            if k + 1 < nz:
+                if phi[q + 1] >= void_thr:
+                    has_res_nb = 1
+            if has_res_nb == 0:
+                m_out[3 * q + 0] = wp.float32(0.0)
+                m_out[3 * q + 1] = wp.float32(0.0)
+                m_out[3 * q + 2] = wp.float32(0.0)
+                alpha_out[q] = wp.pow(ph, wp.float32(0.33333334))
+                return
+
+        # 3x3x3 WLS normal equations + Youngs gradient
+        a00 = wp.float32(0.0); a01 = wp.float32(0.0); a02 = wp.float32(0.0); a03 = wp.float32(0.0)
+        a11 = wp.float32(0.0); a12 = wp.float32(0.0); a13 = wp.float32(0.0)
+        a22 = wp.float32(0.0); a23 = wp.float32(0.0); a33 = wp.float32(0.0)
+        b0 = wp.float32(0.0); b1 = wp.float32(0.0); b2 = wp.float32(0.0); b3 = wp.float32(0.0)
+        gyx = wp.float32(0.0); gyy = wp.float32(0.0); gyz = wp.float32(0.0)
+
+        for dk in range(-1, 2):
+            kk = wp.clamp(k + dk, 0, nz - 1)
+            fdk = wp.float32(dk)
+            wk_y = wp.float32(2.0)
+            if dk != 0:
+                wk_y = wp.float32(1.0)
+            for dj in range(-1, 2):
+                jj = j + dj
+                if jj < 0:
+                    jj = 0
+                elif jj >= ny:
+                    jj = ny - 1
+                fdj = wp.float32(dj)
+                wj_y = wp.float32(2.0)
+                if dj != 0:
+                    wj_y = wp.float32(1.0)
+                for di in range(-1, 2):
+                    ii = wp.clamp(i + di, 0, nx - 1)
+                    fdi = wp.float32(di)
+                    wi_y = wp.float32(2.0)
+                    if di != 0:
+                        wi_y = wp.float32(1.0)
+                    val = phi[(ii * ny + jj) * nz + kk]
+                    pc = wp.clamp(val, wp.float32(0.0), wp.float32(1.0))
+                    wt = pc * (wp.float32(1.0) - pc)
+                    a00 += wt
+                    a01 += wt * fdi; a02 += wt * fdj; a03 += wt * fdk
+                    a11 += wt * fdi * fdi; a12 += wt * fdi * fdj; a13 += wt * fdi * fdk
+                    a22 += wt * fdj * fdj; a23 += wt * fdj * fdk; a33 += wt * fdk * fdk
+                    wv = wt * val
+                    b0 += wv; b1 += wv * fdi; b2 += wv * fdj; b3 += wv * fdk
+                    if di != 0:
+                        gyx += fdi * wj_y * wk_y * val
+                    if dj != 0:
+                        gyy += fdj * wi_y * wk_y * val
+                    if dk != 0:
+                        gyz += fdk * wi_y * wj_y * val
+
+        gyx = gyx * wp.float32(0.0625)
+        gyy = gyy * wp.float32(0.0625)
+        gyz = gyz * wp.float32(0.0625)
+
+        s0 = a02 * a13 - a12 * a03
+        s1 = a02 * a23 - a22 * a03
+        s2 = a02 * a33 - a23 * a03
+        s3 = a12 * a23 - a22 * a13
+        s4 = a12 * a33 - a23 * a13
+        s5 = a22 * a33 - a23 * a23
+
+        c00 = a11 * s5 - a12 * s4 + a13 * s3
+        c01 = -a01 * s5 + a12 * s2 - a13 * s1
+        c02 = a01 * s4 - a11 * s2 + a13 * s0
+        c03 = -a01 * s3 + a11 * s1 - a12 * s0
+        det = a00 * c00 + a01 * c01 + a02 * c02 + a03 * c03
+
+        gwx = wp.float32(0.0); gwy = wp.float32(0.0); gwz = wp.float32(0.0)
+        okw = int(0)
+        if wp.abs(det) > wp.float32(1e-7):
+            t0 = a00 * a11 - a01 * a01
+            t1 = a00 * a12 - a02 * a01
+            t2 = a00 * a13 - a03 * a01
+            t3 = a01 * a12 - a02 * a11
+            t4 = a01 * a13 - a03 * a11
+            c11 = a00 * s5 - a02 * s2 + a03 * s1
+            c12 = -a00 * s4 + a01 * s2 - a03 * s0
+            c13 = a00 * s3 - a01 * s1 + a02 * s0
+            c22 = a33 * t0 - a13 * t2 + a03 * t4
+            c23 = -a23 * t0 + a13 * t1 - a03 * t3
+            c33 = a22 * t0 - a12 * t1 + a02 * t3
+            inv_det = wp.float32(1.0) / det
+            gwx = (c01 * b0 + c11 * b1 + c12 * b2 + c13 * b3) * inv_det
+            gwy = (c02 * b0 + c12 * b1 + c22 * b2 + c23 * b3) * inv_det
+            gwz = (c03 * b0 + c13 * b1 + c23 * b2 + c33 * b3) * inv_det
+            wmag = wp.sqrt(gwx * gwx + gwy * gwy + gwz * gwz)
+            if wmag > wp.float32(0.05):
+                okw = 1
+
+        ymag = wp.sqrt(gyx * gyx + gyy * gyy + gyz * gyz)
+        oky = int(0)
+        uyx = wp.float32(0.0); uyy = wp.float32(0.0); uyz = wp.float32(0.0)
+        if ymag > wp.float32(1e-6):
+            oky = 1
+            uyx = gyx / ymag; uyy = gyy / ymag; uyz = gyz / ymag
+
+        use_wls = int(0)
+        if okw == 1 and oky == 1:
+            wmag2 = wp.sqrt(gwx * gwx + gwy * gwy + gwz * gwz)
+            if wmag2 > wp.float32(1e-10):
+                dot = (gwx / wmag2) * uyx + (gwy / wmag2) * uyy + (gwz / wmag2) * uyz
+                if dot > wp.float32(0.8660254):
+                    use_wls = 1
+
+        gx = wp.float32(0.0); gy = wp.float32(0.0); gz = wp.float32(0.0)
+        if okw == 1 or oky == 1:
+            if use_wls == 1:
+                gx = gwx; gy = gwy; gz = gwz
+            else:
+                gx = gyx; gy = gyy; gz = gyz
+
+        mx = -gx; my = -gy; mz = -gz
+        if mirror_y != 0 and j == 0:
+            my = wp.float32(0.0)
+        nrm = wp.sqrt(mx * mx + my * my + mz * mz)
+        if nrm <= wp.float32(1e-7):
+            m_out[3 * q + 0] = wp.float32(0.0)
+            m_out[3 * q + 1] = wp.float32(0.0)
+            m_out[3 * q + 2] = wp.float32(0.0)
+            alpha_out[q] = wp.float32(0.0)
+            return
+
+        ux = mx / nrm; uy = my / nrm; uz = mz / nrm
+        m_out[3 * q + 0] = ux; m_out[3 * q + 1] = uy; m_out[3 * q + 2] = uz
+
+        wx = wp.abs(ux); wy = wp.abs(uy); wz = wp.abs(uz)
+        nx_dom = wp.max(wx, wp.max(wy, wz))
+        nz_min = wp.min(wx, wp.min(wy, wz))
+        ny_mid = (wx + wy + wz) - nx_dom - nz_min
+
+        a_off = wp.float32(0.0)
+        if ux < wp.float32(0.0):
+            a_off += wx
+        if uy < wp.float32(0.0):
+            a_off += wy
+        if uz < wp.float32(0.0):
+            a_off += wz
+        amax = wx + wy + wz
+
+        if ny_mid < wp.float32(1e-6) and nz_min < wp.float32(1e-6):
+            alpha_out[q] = ph - a_off
+            return
+
+        lo = wp.float32(0.0)
+        hi = amax
+        k_tail = wp.float32(6.0) * nx_dom * ny_mid * nz_min
+        if ph < wp.float32(0.5):
+            a = wp.pow(wp.max(k_tail * ph, wp.float32(0.0)), wp.float32(0.33333334))
+        else:
+            a = amax - wp.pow(wp.max(k_tail * (wp.float32(1.0) - ph), wp.float32(0.0)), wp.float32(0.33333334))
+        a = wp.clamp(a, wp.float32(0.0), amax)
+
+        for _ in range(7):
+            vol = _f32_plic_volume(nx_dom, ny_mid, nz_min, a)
+            r = vol - ph
+            if r < wp.float32(0.0):
+                lo = a
+            else:
+                hi = a
+            dvol = (_f32_plic_area2d(ny_mid, nz_min, a) - _f32_plic_area2d(ny_mid, nz_min, a - nx_dom)) / nx_dom
+            if dvol > wp.float32(1e-6):
+                nxt = a - r / dvol
+                if nxt > lo and nxt < hi:
+                    a = nxt
+                else:
+                    a = wp.float32(0.5) * (lo + hi)
+            else:
+                a = wp.float32(0.5) * (lo + hi)
+
+        vol_chk = _f32_plic_volume(nx_dom, ny_mid, nz_min, a)
+        if wp.abs(vol_chk - ph) > wp.float32(2e-6):
+            for _ in range(18):
+                mid = wp.float32(0.5) * (lo + hi)
+                if _f32_plic_volume(nx_dom, ny_mid, nz_min, mid) < ph:
+                    lo = mid
+                else:
+                    hi = mid
+            a = wp.float32(0.5) * (lo + hi)
+
+        alpha_out[q] = a - a_off
 
 
 # ============================================================================
@@ -149,17 +386,24 @@ def _solve_congruence_graph_body(
     nonzero_rhs = (rhs_norm > 1e-24).to(b_t.dtype)
     r = (rhs_t / rhs_norm) * nonzero_rhs
 
-    # Encode operator ONCE for the entire batch under optional autocast
-    mat_feats = build_matrix_stencil_features(cx, cy, cz, diag, act)
-    with torch.amp.autocast("cuda", enabled=(amp_dtype is not None), dtype=(amp_dtype or torch.float32)):
-        ctx = model.mat_encoder(mat_feats)
-    ctx["inv_diag"] = act
-    ctx["inv_d_ref"] = act
+    # Encode operator ONCE for the entire batch (supports BOTH v4.2 OpCondLinearMG & v5.0 OpCondLinearMGv5!)
+    is_v5 = isinstance(model, OpCondLinearMGv5)
+    if is_v5:
+        ctx = model.encode_operator(cx, cy, cz, diag, act)
+    else:
+        mat_feats = build_matrix_stencil_features(cx, cy, cz, diag, act)
+        with torch.amp.autocast("cuda", enabled=(amp_dtype is not None), dtype=(amp_dtype or torch.float32)):
+            ctx = model.mat_encoder(mat_feats)
+        ctx["inv_diag"] = act
+        ctx["inv_d_ref"] = act
 
     dx_t = torch.zeros_like(r)
     for _ in range(n_iters):
         rn = torch.sqrt((r * r).sum(dim=dims, keepdim=True).clamp_min(1e-24))
-        z = _apply_precond_fast(model, r / rn, ctx, cx, cy, cz, diag, act, amp_dtype)
+        if is_v5:
+            z = model.apply_precond(r / rn, ctx, cx, cy, cz, diag, act)
+        else:
+            z = _apply_precond_fast(model, r / rn, ctx, cx, cy, cz, diag, act, amp_dtype)
         z = z * rn
         az = apply_gfm_poisson_3d_inplace(z, cx, cy, cz, diag, act)
         num = (r * az).sum(dim=dims, keepdim=True)
@@ -379,6 +623,7 @@ class CongruenceCUDAGraphRunner:
         self.half_y = bool(half_y)
         self.bucket_mult = int(bucket_mult)
         self._graphs: dict[tuple[int, int, int, int, int, bool, bool], dict[str, Any]] = {}
+        self._graph_pool = torch.cuda.graph_pool_handle() if torch.cuda.is_available() else None
 
     def _get_or_capture(
         self,
@@ -395,6 +640,11 @@ class CongruenceCUDAGraphRunner:
         entry = self._graphs.get(key)
         if entry is not None:
             return entry
+
+        # Drain any in-flight Warp/PyTorch kernels cleanly before CUDA Graph capture (once per bucket)
+        if wp is not None:
+            wp.synchronize()
+        torch.cuda.synchronize(device=device)
 
         B = int(batch_size)
         cx_buf = torch.zeros((B, 1, bx - 1, by, bz), device=device, dtype=torch.float32)
@@ -418,14 +668,16 @@ class CongruenceCUDAGraphRunner:
                     use_warm_start=warm, force_warm_start=force_warm,
                 )
         torch.cuda.current_stream(device=device).wait_stream(s)
+        torch.cuda.synchronize(device=device)
 
         g = torch.cuda.CUDAGraph()
-        with torch.no_grad(), torch.cuda.graph(g):
+        with torch.no_grad(), torch.cuda.graph(g, pool=self._graph_pool):
             x_out = _solve_congruence_graph_body(
                 self.model, cx_buf, cy_buf, cz_buf, diag_buf, b_buf, x_prev_buf, act_buf,
                 n_iters=n_iters, amp_dtype=self.amp_dtype,
                 use_warm_start=warm, force_warm_start=force_warm,
             )
+        torch.cuda.synchronize(device=device)
 
         entry = {
             "graph": g,
@@ -482,9 +734,16 @@ class CongruenceCUDAGraphRunner:
         n_iters: int = 3,
         warm_start: bool = True,
         audit_residual: bool = False,
+        res_guard_tol: float | None = None,
+        res_guard_max_fcg: int = 4,
         stats: NeuralPoissonStats | None = None,
     ) -> float:
-        """Solve Warp GFM Pressure projector zero-copy in universal D^{-1/2} A D^{-1/2} space."""
+        """Solve Warp GFM Pressure projector zero-copy in universal D^{-1/2} A D^{-1/2} space.
+
+        If `res_guard_tol` is set (e.g. `1e-4`), monitors exact FP64 residual after the fast
+        CUDA-Graph solve and automatically runs up to `res_guard_max_fcg` FP64-outer Unified
+        Neural-FCG correction iterations whenever a stiff collapse/pinch-off spike exceeds tol!
+        """
         t0 = time.perf_counter()
         nx, ny, nz = proj.fine_shape
         cx_full = wp.to_torch(proj.outer_cx)[: (nx - 1) * ny * nz].view(nx - 1, ny, nz)
@@ -524,44 +783,92 @@ class CongruenceCUDAGraphRunner:
             warm_start=warm_start,
             force_warm_start=False,
         )
-        x_full.zero_()
-        x_full[x0:x1, y0:y1, z0:z1].copy_(p_sol[0, 0].double())
-        res_scalar.zero_()
-
+        p64 = p_sol.double()
+        extra_iters = 0
         true_rel = 0.0
-        if audit_residual:
+
+        if audit_residual or (res_guard_tol is not None):
+            cx64 = cx_full[x0 : x1 - 1, y0:y1, z0:z1].unsqueeze(0).unsqueeze(0)
+            cy64 = cy_full[x0:x1, y0 : y1 - 1, z0:z1].unsqueeze(0).unsqueeze(0)
+            cz64 = cz_full[x0:x1, y0:y1, z0 : z1 - 1].unsqueeze(0).unsqueeze(0)
+            d64 = diag_full[x0:x1, y0:y1, z0:z1].unsqueeze(0).unsqueeze(0)
             act64 = active_bool[x0:x1, y0:y1, z0:z1].unsqueeze(0).unsqueeze(0).double()
             b64 = b_full[x0:x1, y0:y1, z0:z1].unsqueeze(0).unsqueeze(0) * act64
             bn = float(torch.linalg.vector_norm(b64).item())
             if bn > 1e-30:
-                ap64 = apply_gfm_poisson_3d(
-                    p_sol.double() * act64,
-                    cx_full[x0 : x1 - 1, y0:y1, z0:z1].unsqueeze(0).unsqueeze(0),
-                    cy_full[x0:x1, y0 : y1 - 1, z0:z1].unsqueeze(0).unsqueeze(0),
-                    cz_full[x0:x1, y0:y1, z0 : z1 - 1].unsqueeze(0).unsqueeze(0),
-                    diag_full[x0:x1, y0:y1, z0:z1].unsqueeze(0).unsqueeze(0),
-                    act64,
-                )
-                true_rel = float(torch.linalg.vector_norm((b64 - ap64) * act64).item()) / bn
+                r64 = (b64 - apply_gfm_poisson_3d(p64 * act64, cx64, cy64, cz64, d64, act64)) * act64
+                true_rel = float(torch.linalg.vector_norm(r64).item()) / bn
+                # Residual-Gated Safety Fuse: automatic FP64-outer Unified Neural-FCG polishing!
+                if res_guard_tol is not None and true_rel > float(res_guard_tol) and res_guard_max_fcg > 0:
+                    d_max = float((d64 * act64).amax().item())
+                    inv_dm = 1.0 / max(d_max, 1e-30)
+                    ds64 = torch.where(act64 > 0.5, (d64 * inv_dm).clamp_min(1e-24), torch.ones_like(d64))
+                    inv_sd = torch.where(act64 > 0.5, ds64.rsqrt(), torch.zeros_like(d64))
+                    cx_t = (cx64 * inv_dm * inv_sd[:, :, :-1] * inv_sd[:, :, 1:]).float()
+                    cy_t = (cy64 * inv_dm * inv_sd[:, :, :, :-1] * inv_sd[:, :, :, 1:]).float()
+                    cz_t = (cz64 * inv_dm * inv_sd[:, :, :, :, :-1] * inv_sd[:, :, :, :, 1:]).float()
+                    d_t = torch.ones_like(cx_t[:, :, :1, :1, :1]).expand_as(ds64).float()
+                    act_f = act64.float()
+                    ctx_f = self.model.encode_operator(cx_t, cy_t, cz_t, d_t, act_f)
+                    d_hist, ad_hist, dad_hist = [], [], []
+                    for _ in range(int(res_guard_max_fcg)):
+                        if true_rel <= float(res_guard_tol):
+                            break
+                        r_t = (r64 * inv_dm * inv_sd).float()
+                        rn = float(torch.linalg.vector_norm(r_t).item())
+                        if rn <= 1e-30:
+                            break
+                        z_t = self.model.apply_precond(r_t / rn, ctx_f, cx_t, cy_t, cz_t, d_t, act_f)
+                        z64 = (z_t.double() * rn) * inv_sd * act64
+                        d_dir = z64
+                        for dj, adj, dadj in zip(d_hist, ad_hist, dad_hist):
+                            beta = (z64 * adj).sum() / dadj.clamp_min(1e-30)
+                            d_dir = d_dir - beta * dj
+                        ad = apply_gfm_poisson_3d(d_dir, cx64, cy64, cz64, d64, act64)
+                        dad = (d_dir * ad).sum()
+                        if float(dad.item()) <= 1e-30:
+                            break
+                        alpha = (r64 * d_dir).sum() / dad
+                        p64 = (p64 + alpha * d_dir) * act64
+                        r64 = (r64 - alpha * ad) * act64
+                        extra_iters += 1
+                        true_rel = float(torch.linalg.vector_norm(r64).item()) / bn
+                        d_hist.append(d_dir); ad_hist.append(ad); dad_hist.append(dad)
+
+        x_full.zero_()
+        x_full[x0:x1, y0:y1, z0:z1].copy_(p64[0, 0])
+        res_scalar.zero_()
 
         if stats is not None:
             solve_ms = (time.perf_counter() - t0) * 1e3
             stats.n_solves += 1
             stats.total_solve_ms += solve_ms
-            stats.total_inner_iters += int(n_iters)
+            stats.total_inner_iters += int(n_iters + extra_iters)
             stats.true_rel_residuals.append(true_rel)
-            stats.inner_iters_list.append(int(n_iters))
+            stats.inner_iters_list.append(int(n_iters + extra_iters))
             stats.solve_ms_list.append(solve_ms)
             stats.bbox_voxels_list.append(int(bx * by * bz))
+            if extra_iters > 0:
+                stats.warm_start_hits += 1
         return true_rel
 
 
 class _UnifiedProjectorHook:
-    def __init__(self, proj: Any, runner: CongruenceCUDAGraphRunner, stats: NeuralPoissonStats, audit_residual: bool = False):
+    def __init__(
+        self,
+        proj: Any,
+        runner: CongruenceCUDAGraphRunner,
+        stats: NeuralPoissonStats,
+        audit_residual: bool = False,
+        res_guard_tol: float | None = None,
+        res_guard_max_fcg: int = 4,
+    ):
         self.proj = proj
         self.runner = runner
         self.stats = stats
         self.audit_residual = audit_residual
+        self.res_guard_tol = res_guard_tol
+        self.res_guard_max_fcg = int(res_guard_max_fcg)
         self.n_iters = 3
         self.warm_start = True
         self._saved: dict[str, Any] = {}
@@ -602,7 +909,10 @@ class _UnifiedProjectorHook:
     def _iteration(self):
         self.runner.solve_warp_projector(
             self.proj, n_iters=self.n_iters, warm_start=self.warm_start,
-            audit_residual=self.audit_residual, stats=self.stats,
+            audit_residual=self.audit_residual,
+            res_guard_tol=self.res_guard_tol,
+            res_guard_max_fcg=self.res_guard_max_fcg,
+            stats=self.stats,
         )
 
 
@@ -640,6 +950,9 @@ class UnifiedNeuralPISOEngine:
         amp_dtype: torch.dtype | None = None,
         use_cuda_graph: bool = True,
         audit_residual: bool = False,
+        res_guard_tol: float | None = None,
+        res_guard_max_fcg: int = 4,
+        use_wls_myc_vof: bool = True,
     ):
         self.model = model.eval()
         self.shape = tuple(int(v) for v in shape)
@@ -655,6 +968,9 @@ class UnifiedNeuralPISOEngine:
         self.k_remap = int(k_remap)
         self.ray_stride = max(1, int(ray_stride))
         self.audit_residual = bool(audit_residual)
+        self.res_guard_tol = res_guard_tol
+        self.res_guard_max_fcg = int(res_guard_max_fcg)
+        self.use_wls_myc_vof = bool(use_wls_myc_vof)
 
         flow_cfg = CoupledLPBFConfig(
             rho_liquid=float(material.rho_s),
@@ -730,7 +1046,11 @@ class UnifiedNeuralPISOEngine:
         **kwargs,
     ) -> "UnifiedNeuralPISOEngine":
         ckpt = torch.load(Path(ckpt_path), map_location=device, weights_only=False)
-        model = OpCondLinearMG(**ckpt["model_kwargs"]).to(device)
+        arch = ckpt.get("arch", "OpCondLinearMG")
+        if arch == "OpCondLinearMGv5":
+            model: OpCondLinearMG | OpCondLinearMGv5 = OpCondLinearMGv5(**ckpt["model_kwargs"]).to(device)
+        else:
+            model = OpCondLinearMG(**ckpt["model_kwargs"]).to(device)
         model.load_state_dict(ckpt["model_state_dict"])
         model.eval()
         return cls(model=model, **kwargs)
@@ -1054,12 +1374,19 @@ class UnifiedNeuralPISOEngine:
             pout = ft._phi_b
             for step_idx_ax, ax in enumerate(ao):
                 if not (sub_i == 0 and step_idx_ax == 0):
-                    wp.launch(
-                        _f32_youngs_normals_and_alpha_kernel, dim=nc,
-                        inputs=[pcur, ft._nrm, ft._alpha, wp.float32(dx), wp.float32(dx), wp.float32(dx),
-                                nx, ny, nz, int(mirror_y)],
-                        device=_DEV,
-                    )
+                    if self.use_wls_myc_vof:
+                        wp.launch(
+                            _f32_wls_youngs_normals_and_alpha_kernel, dim=nc,
+                            inputs=[pcur, ft._nrm, ft._alpha, nx, ny, nz, int(mirror_y), wp.float32(void_thr)],
+                            device=_DEV,
+                        )
+                    else:
+                        wp.launch(
+                            _f32_youngs_normals_and_alpha_kernel, dim=nc,
+                            inputs=[pcur, ft._nrm, ft._alpha, wp.float32(dx), wp.float32(dx), wp.float32(dx),
+                                    nx, ny, nz, int(mirror_y)],
+                            device=_DEV,
+                        )
                 wp.launch(
                     _f32_plic_flux_kernel, dim=ft._fn[ax],
                     inputs=[pcur, ft._nrm, ft._alpha, ft._cfl[ax], f_axes[ax], ax, nx, ny, nz],
@@ -1277,7 +1604,14 @@ class UnifiedNeuralPISOEngine:
 
         press_stats = NeuralPoissonStats()
         visc_stats = NeuralPoissonStats()
-        hook = _UnifiedProjectorHook(st.proj, self.runner, press_stats, audit_residual=self.audit_residual)
+        hook = _UnifiedProjectorHook(
+            st.proj,
+            self.runner,
+            press_stats,
+            audit_residual=self.audit_residual,
+            res_guard_tol=self.res_guard_tol,
+            res_guard_max_fcg=self.res_guard_max_fcg,
+        )
 
         hist_pred: list[dict[str, float]] = []
         timings: dict[str, float] = {}

@@ -53,6 +53,12 @@ from .neural_poisson import (
     damped_jacobi_smooth_3d,
     jacobi_pcg_baseline,
 )
+from .neural_poisson_v5 import (
+    OpCondLinearMGv5,
+    galerkin_coarsen_7pt_3d,
+    galerkin_prolong_3d,
+    galerkin_restrict_3d,
+)
 from .neural_piso import (
     NeuralPISOSolver,
     NeuralPoissonProjectorHook,
@@ -96,6 +102,10 @@ __all__ = [
     "build_matrix_stencil_features",
     "damped_jacobi_smooth_3d",
     "jacobi_pcg_baseline",
+    "OpCondLinearMGv5",
+    "galerkin_coarsen_7pt_3d",
+    "galerkin_restrict_3d",
+    "galerkin_prolong_3d",
     "NeuralPISOSolver",
     "NeuralPoissonProjectorHook",
     "NeuralPoissonStats",
