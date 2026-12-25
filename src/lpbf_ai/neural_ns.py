@@ -898,6 +898,7 @@ class NeuralNSSolver:
         device: str | torch.device = "cuda",
         use_amp: bool = True,
         project_vel: bool = False,
+        fast_fp32: bool = False,
         enable_cfd_escalation: bool = False,
         esc_throat_cells: float = 2.0,
         esc_t_max_K: float = 5800.0,
@@ -920,16 +921,111 @@ class NeuralNSSolver:
         self.T_amb = float(T_amb)
         self.use_amp = bool(use_amp and self.device.type == "cuda")
         self.project_vel = bool(project_vel)
+        self.fast_fp32 = bool(fast_fp32)
         self.enable_cfd_escalation = bool(enable_cfd_escalation)
         self.esc_throat_cells = float(esc_throat_cells)
         self.esc_t_max_K = float(esc_t_max_K)
         self.esc_u_max_m_s = float(esc_u_max_m_s)
 
-        self.engine = ExactWarpTransportEngine(
-            shape=self.shape, dx=self.dx, n_metal=self.n_metal, material=material,
-            laser_params=laser_params, half_y=half_y, T_boil=T_boil, L_vap=L_vap,
-            M_mol=M_mol, evap_factor=evap_factor, T_amb=T_amb, cfd_escalator=cfd_escalator,
+        if self.fast_fp32:
+            from .fast_warp_transport import FastWarpTransportEngine
+            self.engine = FastWarpTransportEngine(
+                shape=self.shape, dx=self.dx, n_metal=self.n_metal, material=material,
+                laser_params=laser_params, half_y=half_y, T_boil=T_boil, L_vap=L_vap,
+                M_mol=M_mol, evap_factor=evap_factor, T_amb=T_amb, cfd_escalator=cfd_escalator,
+            )
+        else:
+            self.engine = ExactWarpTransportEngine(
+                shape=self.shape, dx=self.dx, n_metal=self.n_metal, material=material,
+                laser_params=laser_params, half_y=half_y, T_boil=T_boil, L_vap=L_vap,
+                M_mol=M_mol, evap_factor=evap_factor, T_amb=T_amb, cfd_escalator=cfd_escalator,
+            )
+
+    def _extract_window_torch(
+        self,
+        arr_t: torch.Tensor,
+        beam_x_m: float,
+        pad_below: float = 0.0,
+        pad_above: float = 0.0,
+        pad_side: float = 0.0,
+    ) -> torch.Tensor:
+        """Zero-copy GPU window extraction matching extract_moving_window_np."""
+        has_ch = (arr_t.ndim == 4)
+        data = arr_t if has_ch else arr_t.unsqueeze(0)
+        C, nx, ny, nz = data.shape
+        wx, wy, wz = self.spec.shape
+        ix0, iy0, iz0 = window_bounds((nx, ny, nz), self.n_metal, beam_x_m, self.dx, self.spec)
+
+        out = torch.full((C, wx, wy, wz), float(pad_side), dtype=torch.float32, device=data.device)
+        if pad_below != pad_side or pad_above != pad_side:
+            k_sub_w = int(self.n_metal) - iz0
+            if k_sub_w > 0:
+                out[:, :, :, : min(wz, k_sub_w)] = float(pad_below)
+            if k_sub_w < wz:
+                out[:, :, :, max(0, k_sub_w) :] = float(pad_above)
+
+        gx0, gx1 = max(0, ix0), min(nx, ix0 + wx)
+        gy0, gy1 = max(0, iy0), min(ny, iy0 + wy)
+        gz0, gz1 = max(0, iz0), min(nz, iz0 + wz)
+        if gx1 > gx0 and gy1 > gy0 and gz1 > gz0:
+            out[:, gx0 - ix0 : gx1 - ix0, gy0 - iy0 : gy1 - iy0, gz0 - iz0 : gz1 - iz0] = (
+                data[:, gx0:gx1, gy0:gy1, gz0:gz1]
+            )
+        return out if has_ch else out[0]
+
+    @torch.no_grad()
+    def predict_mac_velocity_gpu_resident(self, beam_x_m: float, dt_macro_s: float) -> tuple[float, float]:
+        """Zero-copy GPU inference reading FastWarpTransportEngine VRAM tensors & writing MAC faces in-place."""
+        from .fast_warp_transport import gpu_narrow_sdf_torch
+
+        eng = self.engine
+        phi_w = self._extract_window_torch(eng.phi_t, beam_x_m, pad_below=1.0, pad_above=0.0)
+        T_w = self._extract_window_torch(eng.T_t, beam_x_m, pad_below=self.T_amb, pad_above=self.T_amb, pad_side=self.T_amb)
+        u_w = self._extract_window_torch(eng.read_cell_velocity_torch(), beam_x_m, pad_below=0.0, pad_above=0.0, pad_side=0.0)
+
+        phi_t = phi_w[None, None]
+        sdf_t = gpu_narrow_sdf_torch(phi_t, band=self.spec.sdf_band_cells)
+        T_t = T_w[None, None]
+        u_t = u_w[None]
+
+        feats, solid_cell, _ = build_local_ns_features_torch(
+            phi_t, sdf_t, T_t, u_t, dx=self.dx,
+            T_sol=float(self.material.T_sol), T_liq=float(self.material.T_liq),
+            T_boil=self.T_boil, L_vap=self.L_vap, M_mol=self.M_mol,
+            rho_l=float(self.material.rho_s), sdf_band_cells=self.spec.sdf_band_cells,
+            half_y=self.half_y,
         )
+        cond_np = build_universal_ns_cond(dt_macro_s, self.dx, float(self.material.rho_s))
+        cond_t = torch.from_numpy(cond_np[None]).to(self.device)
+
+        with torch.amp.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.use_amp):
+            out = self.model(feats, cond_t, solid_cell)
+
+        ux_w = out["ux_mac"][0, 0].float()
+        uy_w = out["uy_mac"][0, 0].float()
+        uz_w = out["uz_mac"][0, 0].float()
+        div_max = float(mac_divergence_3d(out["ux_mac"], out["uy_mac"], out["uz_mac"]).abs().max().item())
+        u_max = float(max(float(ux_w.abs().max().item()), float(uy_w.abs().max().item()), float(uz_w.abs().max().item())))
+
+        # Embed directly into engine GPU MAC tensors (zero host copy!)
+        nx, ny, nz = self.shape
+        wx, wy, wz = self.spec.shape
+        x0, y0, z0 = window_bounds(self.shape, self.n_metal, beam_x_m, self.dx, self.spec)
+        x1, y1, z1 = x0 + wx, y0 + wy, z0 + wz
+        ix0 = max(x0, 0); ix1 = min(x1, nx)
+        iy0 = max(y0, 0); iy1 = min(y1, ny)
+        iz0 = max(z0, 0); iz1 = min(z1, nz)
+        wx0 = ix0 - x0; wx1 = wx0 + (ix1 - ix0)
+        wy0 = iy0 - y0; wy1 = wy0 + (iy1 - iy0)
+        wz0 = iz0 - z0; wz1 = wz0 + (iz1 - iz0)
+
+        eng.ux_t.zero_()
+        eng.uy_t.zero_()
+        eng.uz_t.zero_()
+        eng.ux_t[ix0 : ix1 + 1, iy0:iy1, iz0:iz1].copy_(ux_w[wx0 : wx1 + 1, wy0:wy1, wz0:wz1])
+        eng.uy_t[ix0:ix1, iy0 : iy1 + 1, iz0:iz1].copy_(uy_w[wx0:wx1, wy0 : wy1 + 1, wz0:wz1])
+        eng.uz_t[ix0:ix1, iy0:iy1, iz0 : iz1 + 1].copy_(uz_w[wx0:wx1, wy0:wy1, wz0 : wz1 + 1])
+        return div_max, u_max
 
     @torch.no_grad()
     def predict_mac_velocity(
@@ -1004,26 +1100,37 @@ class NeuralNSSolver:
             pw_w = float(item["power_w"])
             bx_mid = bx + 0.5 * float(speed_m_s) * float(dt_macro_s)
 
-            # Substage 1 (dt/2): Exact Warp Optics + PLIC VOF + Thermal with current u_faces^n
-            info1 = self.engine.advance_with_mac_velocity(
-                u_faces, 0.5 * float(dt_macro_s), (bx, by), pw_w, project_vel=self.project_vel,
-            )
-            phi_mid, T_mid, u_mid_cell, pw_mid = self.engine.read_state_numpy()
+            if self.fast_fp32:
+                # Zero-copy FP32 GPU-native 2-substage symplectic step!
+                info1 = self.engine.advance_substage(0.5 * float(dt_macro_s), (bx, by), pw_w)
+                t_ai0 = time.perf_counter()
+                div_mac_max, u_max = self.predict_mac_velocity_gpu_resident(bx_mid, float(dt_macro_s))
+                t_ai_ms = (time.perf_counter() - t_ai0) * 1e3
+                info2 = self.engine.advance_substage(0.5 * float(dt_macro_s), (bx_mid, by), pw_w)
+                phi_new, T_new, u_cell_next, pw_new = self.engine.read_state_numpy()
+                q_res_rel = 0.0
+            else:
+                # Substage 1 (dt/2): Exact Warp Optics + PLIC VOF + Thermal with current u_faces^n
+                info1 = self.engine.advance_with_mac_velocity(
+                    u_faces, 0.5 * float(dt_macro_s), (bx, by), pw_w, project_vel=self.project_vel,
+                )
+                phi_mid, T_mid, u_mid_cell, pw_mid = self.engine.read_state_numpy()
 
-            # Stage 2: 1× Laser-Blind MimeticDualManifoldNS predicts exact div_MAC==0 u^{n+1}
-            t_ai0 = time.perf_counter()
-            u_faces_next, u_cell_next, div_mac_max = self.predict_mac_velocity(
-                phi_mid, T_mid, u_mid_cell, bx_mid, float(dt_macro_s),
-            )
-            t_ai_ms = (time.perf_counter() - t_ai0) * 1e3
+                # Stage 2: 1× Laser-Blind MimeticDualManifoldNS predicts exact div_MAC==0 u^{n+1}
+                t_ai0 = time.perf_counter()
+                u_faces_next, u_cell_next, div_mac_max = self.predict_mac_velocity(
+                    phi_mid, T_mid, u_mid_cell, bx_mid, float(dt_macro_s),
+                )
+                t_ai_ms = (time.perf_counter() - t_ai0) * 1e3
 
-            # Substage 3 (dt/2): Exact Warp Optics + PLIC VOF + Thermal with predicted u_faces^{n+1}
-            info2 = self.engine.advance_with_mac_velocity(
-                u_faces_next, 0.5 * float(dt_macro_s), (bx_mid, by), pw_w, project_vel=self.project_vel,
-            )
-            phi_new, T_new, _, pw_new = self.engine.read_state_numpy()
+                # Substage 3 (dt/2): Exact Warp Optics + PLIC VOF + Thermal with predicted u_faces^{n+1}
+                info2 = self.engine.advance_with_mac_velocity(
+                    u_faces_next, 0.5 * float(dt_macro_s), (bx_mid, by), pw_w, project_vel=self.project_vel,
+                )
+                phi_new, T_new, _, pw_new = self.engine.read_state_numpy()
+                u_max = float(max(np.abs(u_faces_next[0]).max(), np.abs(u_faces_next[1]).max(), np.abs(u_faces_next[2]).max()))
+                q_res_rel = abs(info1["heat_residual_J"] + info2["heat_residual_J"]) / max(abs(info1["laser_J"] + info2["laser_J"]), 1e-12)
 
-            u_max = float(max(np.abs(u_faces_next[0]).max(), np.abs(u_faces_next[1]).max(), np.abs(u_faces_next[2]).max()))
             throat = estimate_keyhole_throat_cells(phi_new, self.n_metal, self.half_y)
             mode = "AI_NEURAL_NS"
             n_cfd_sub = 0
@@ -1033,7 +1140,7 @@ class NeuralNSSolver:
                 or (throat > 0.0 and throat <= self.esc_throat_cells)
             )
 
-            if self.enable_cfd_escalation and esc_flag:
+            if self.enable_cfd_escalation and esc_flag and self.engine.escalator is not None:
                 phi_new, T_new, u_cell_next, pw_new, _, cfd_info = self.engine.escalator.advance_macro_step(
                     phi=phi, T=T, u_cell=u_cell, unmelted_powder=pw,
                     beam_x_m=bx, beam_y_m=by, power_w=pw_w,
@@ -1044,7 +1151,9 @@ class NeuralNSSolver:
                 mode = "CFD_ESCALATED"
                 n_cfd_sub = int(cfd_info["n_cfd_substeps"])
 
-            phi, T, u_cell, u_faces, pw = phi_new, T_new, u_cell_next, u_faces_next, pw_new
+            phi, T, u_cell, pw = phi_new, T_new, u_cell_next, pw_new
+            if not self.fast_fp32:
+                u_faces = u_faces_next
             total_ms = (time.perf_counter() - t0) * 1e3
             m = compute_melt_and_keyhole_metrics(
                 phi, T, self.dx * 1e6, self.n_metal, float(self.material.T_liq), self.half_y,
@@ -1059,8 +1168,7 @@ class NeuralNSSolver:
                     "div_mac_max": div_mac_max,
                     "u_max_m_s": u_max,
                     "eta_eff": float(info2["eta_eff"]),
-                    "q_res_rel": abs(info1["heat_residual_J"] + info2["heat_residual_J"])
-                    / max(abs(info1["laser_J"] + info2["laser_J"]), 1e-12),
+                    "q_res_rel": q_res_rel,
                     "t_ai_ms": t_ai_ms,
                     "t_total_ms": total_ms,
                 }

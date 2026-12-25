@@ -45,6 +45,7 @@ from .neural_ns import (
     mac_divergence_3d,
     universal_velocity_scale,
 )
+from .fast_warp_transport import FastWarpTransportEngine, gpu_narrow_sdf_torch
 from .physics_losses import OSGeoTransolverLoss
 from .hybrid_rollout import HybridSingleTrackSolver, WarpCFDEscalator
 
@@ -65,6 +66,8 @@ __all__ = [
     "DualManifoldTransolver3D",
     "MimeticDualManifoldNS",
     "ExactWarpTransportEngine",
+    "FastWarpTransportEngine",
+    "gpu_narrow_sdf_torch",
     "NeuralNSSolver",
     "build_local_ns_features_torch",
     "build_universal_ns_cond",
