@@ -80,6 +80,51 @@ def compute_surface_geometry_torch(
     return torch.cat([nx, ny, nz, kappa, grad_t_tan], dim=1)
 
 
+def compute_surface_geometry_and_forces_torch(
+    x: torch.Tensor,
+    sdf_cells: torch.Tensor,
+    half_y: bool = True,
+) -> torch.Tensor:
+    """Compute 14 exact dimensionless 2D surface-manifold geometry & directional force channels:
+      0..2:   outward unit surface normal n (metal -> gas)
+      3:      mean curvature kappa_cell = div(n)
+      4:      tangential temperature gradient magnitude |grad_Gamma(T_norm)|
+      5..7:   recoil normal impulse vector     f_rec = -p_rec_ch * n         (pushes INTO metal)
+      8..10:  capillary restoring force vector f_cap = -fl * kappa * n       (opposes indentation)
+      11..13: Marangoni tangential sweep vec   f_mar = -fl * tanh(grad_Gamma T / 2) (hot -> cold)
+    """
+    fl = x[:, 2:3]
+    p_rec_ch = x[:, 6:7]
+    T_norm = x[:, 8:9]
+
+    gx = _central_diff_x(sdf_cells)
+    gy = _central_diff_y(sdf_cells, half_y=half_y, odd_at_y0=False)
+    gz = _central_diff_z(sdf_cells)
+    gnorm = torch.sqrt(gx * gx + gy * gy + gz * gz + 1.0e-8)
+    nx, ny, nz = -gx / gnorm, -gy / gnorm, -gz / gnorm
+    n_vec = torch.cat([nx, ny, nz], dim=1)
+
+    kappa = (
+        _central_diff_x(nx)
+        + _central_diff_y(ny, half_y=half_y, odd_at_y0=True)
+        + _central_diff_z(nz)
+    ).clamp(-2.0, 2.0)
+
+    tx = _central_diff_x(T_norm)
+    ty = _central_diff_y(T_norm, half_y=half_y, odd_at_y0=False)
+    tz = _central_diff_z(T_norm)
+    tn = tx * nx + ty * ny + tz * nz
+    g_tan_vec = torch.cat([tx - tn * nx, ty - tn * ny, tz - tn * nz], dim=1)
+    grad_t_tan = torch.sqrt((g_tan_vec ** 2).sum(dim=1, keepdim=True) + 1.0e-8).clamp(0.0, 8.0)
+
+    # Exact 3D directional surface-force drivers (all dimensionless O(1), exact physical sign)
+    f_rec_vec = -p_rec_ch * n_vec                         # pushes inward into metal (-n)
+    f_cap_vec = -(fl * kappa) * n_vec                     # restores concave cavity (+z when kappa<0)
+    f_mar_vec = -fl * torch.tanh(0.5 * g_tan_vec)         # sweeps hot -> cold (dgamma/dT < 0 for TC4)
+
+    return torch.cat([n_vec, kappa, grad_t_tan, f_rec_vec, f_cap_vec, f_mar_vec], dim=1)
+
+
 def _build_dual_regime_priors_torch(x: torch.Tensor, sdf_band_cells: float = 4.0) -> tuple[torch.Tensor, torch.Tensor]:
     """Build smooth physical-regime log-priors separately for:
       - Surface Manifold S (2 regimes): [Boiling Laser Wall, Free-Surface Melt Rim / Rear Wall]
@@ -385,9 +430,9 @@ class DualManifoldTransolver3D(nn.Module):
         self.local_stencil = ResBlock3D(in_ch, local_ch, stride=1)
 
         # Pointwise Manifold Token Encoders (Full Resolution!)
-        # Stream S input: in_ch (17) + 5 exact surface geometry invariants + local_ch
+        # Stream S input: in_ch (17) + 14 exact surface geometry & 3D directional force vectors + local_ch
         self.enc_s = nn.Sequential(
-            nn.Linear(in_ch + 5 + local_ch, dim),
+            nn.Linear(in_ch + 14 + local_ch, dim),
             nn.SiLU(),
             nn.Linear(dim, dim),
         )
@@ -439,9 +484,9 @@ class DualManifoldTransolver3D(nn.Module):
         mobile = (1.0 - freeze_cold_mask) if freeze_cold_mask is not None else torch.ones_like(sdf_in)
         mobile_bool = mobile[:, 0] > 0.5  # (B, X, Y, Z)
 
-        # 1. Exact local 3x3x3 stencil + 5 exact differential-geometry surface invariants (ZERO downsampling)
+        # 1. Local 2-layer ResBlock3D stencil + 14 exact surface geometry & 3D force vector channels
         loc_feat = self.local_stencil(x)  # (B, local_ch, X, Y, Z)
-        surf_geo = compute_surface_geometry_torch(sdf_in, T_norm, half_y=self.half_y)  # (B, 5, X, Y, Z)
+        surf_geo = compute_surface_geometry_and_forces_torch(x, sdf_in, half_y=self.half_y)  # (B, 14, X, Y, Z)
         logp_s_grid, logp_v_grid = _build_dual_regime_priors_torch(x, sdf_band_cells=self.sdf_band_cells)
 
         # 2. True Sparse Active Manifold Extraction (excludes BOTH cold substrate/powder AND dead open sky!):
@@ -485,8 +530,18 @@ class DualManifoldTransolver3D(nn.Module):
         dH_v_corr = v_grid[:, 4:5]
         psi_v = v_grid[:, 5:8]
 
-        # 5. Manifold Kin-SDF update: volume semi-Lagrangian advection + sharp surface normal correction
-        u_adv_cells = self.max_adv_cells * torch.tanh(u_adv_raw / self.max_adv_cells) * mobile
+        # 5. Exact Bulk Divergence-Free Curl-Helmholtz Velocity FIRST (psi from Stream V, chi from Stream S!)
+        delta_u_helm, u_sol_delta = helmholtz_velocity_3d(psi_v, chi_s, sdf_in, half_y=self.half_y)
+        u_norm_next = (u_in + delta_u_helm) * mobile
+
+        # 6. Lever 1B Kinematic Velocity-Interface Hard Coupling:
+        #    Anchor semi-Lagrangian displacement to exact 2nd-order trapezoidal physical advection
+        #    u_kin = 0.5 * (u_in + u_norm_next) * (v_ref * dt / dx) + learned sub-step correction!
+        #    `cond[:, 2]` stores exact dimensionless `step_adv = v_ref * dt_macro / dx`.
+        kin_scale = torch.clamp(cond[:, 2:3], min=0.0, max=4.0).view(B, 1, 1, 1, 1)
+        u_kin_cells = 0.5 * (u_in + u_norm_next) * kin_scale
+        u_adv_cells = self.max_adv_cells * torch.tanh((u_kin_cells + u_adv_raw) / self.max_adv_cells) * mobile
+
         sdf_adv = semi_lagrangian_advect_3d(sdf_in, u_adv_cells, half_y=self.half_y)
         dsdf_corr = self.sdf_band_cells * torch.tanh((dsdf_s_raw + dsdf_v_raw) / self.sdf_band_cells) * mobile
         sdf_next = torch.clamp(sdf_adv + dsdf_corr, -self.sdf_band_cells, self.sdf_band_cells)
@@ -505,7 +560,7 @@ class DualManifoldTransolver3D(nn.Module):
         if freeze_cold_mask is not None:
             phi_next = torch.where(freeze_cold_mask > 0.5, x[:, 0:1], phi_next)
 
-        # 6. Strang-Split Co-Advected Enthalpy + Bulk & Surface Thermal Residual + Exact Stage C!
+        # 7. Strang-Split Co-Advected Enthalpy + Bulk & Surface Thermal Residual + Exact Stage C!
         H_adv = semi_lagrangian_advect_3d(H_in, u_adv_cells, half_y=self.half_y)
         H_mid = torch.clamp(H_adv + (dH_v_corr + dH_s_corr) * mobile, min=-0.2)
         if freeze_cold_mask is not None:
@@ -517,10 +572,6 @@ class DualManifoldTransolver3D(nn.Module):
             H_norm_next = H_mid
         delta_H = H_norm_next - (H_in - x[:, 16:17])
 
-        # 7. Exact Bulk Divergence-Free Curl-Helmholtz Velocity (psi from Stream V, chi from Stream S!)
-        delta_u_helm, u_sol_delta = helmholtz_velocity_3d(psi_v, chi_s, sdf_in, half_y=self.half_y)
-        u_norm_next = (u_in + delta_u_helm) * mobile
-
         return {
             "sdf_next": sdf_next,
             "phi_next": phi_next,
@@ -530,6 +581,7 @@ class DualManifoldTransolver3D(nn.Module):
             "delta_H": delta_H,
             "u_norm_next": u_norm_next,
             "u_adv_cells": u_adv_cells,
+            "u_kin_cells": u_kin_cells,
             "u_sol_delta": u_sol_delta,
             "n_surface_tokens": int(valid_s.sum(dim=1).float().mean().item()),
             "n_volume_tokens": int(valid_v.sum(dim=1).float().mean().item()),

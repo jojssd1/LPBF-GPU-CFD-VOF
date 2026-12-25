@@ -434,6 +434,8 @@ def main() -> int:
     ap.add_argument("--wy", type=int, default=32)
     ap.add_argument("--wz-below", type=int, default=88)
     ap.add_argument("--wz-above", type=int, default=24)
+    ap.add_argument("--sdf-sharpness", type=float, default=3.0,
+                    help="Heaviside sigmoid sharpness gamma in phi = sigmoid(gamma * sdf); 5.0 recommended for PLIC crispness")
     # Model hyperparameters
     ap.add_argument("--stem-ch", type=int, default=32)
     ap.add_argument("--dim", type=int, default=128)
@@ -463,6 +465,7 @@ def main() -> int:
     spec = WindowSpec(
         nx_back=args.wx_back, nx_front=args.wx_front,
         ny=args.wy, nz_below=args.wz_below, nz_above=args.wz_above,
+        sdf_sharpness=args.sdf_sharpness,
     )
     use_optics = (args.ablation != "no_optics")
 

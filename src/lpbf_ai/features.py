@@ -393,7 +393,8 @@ def build_condition_vector_np(
     denom = math.pi * H_m * math.sqrt(max(alpha_th * max(speed_m_s, 1e-3) * (r0_m ** 3), 1e-30))
     delta_H = float(power_w) / denom
     pe = float(speed_m_s) * float(r0_m) / max(alpha_th, 1e-12)
-    step_adv = float(speed_m_s) * float(dt_macro_s) / max(float(dx), 1e-9)
+    v_ref = max(abs(float(speed_m_s)), 0.5)
+    step_adv = v_ref * float(dt_macro_s) / max(float(dx), 1e-9)
     step_diff = alpha_th * float(dt_macro_s) / max(float(dx) ** 2, 1e-18)
     laser_on = 1.0 if float(power_w) > 1e-3 else 0.0
     evap_log = math.log1p(max(float(evap_factor), 0.0))

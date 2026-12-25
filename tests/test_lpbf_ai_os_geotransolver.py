@@ -30,6 +30,7 @@ from lpbf_ai import (
     build_condition_vector_np,
     build_window_features_np,
     compute_dilated_cold_mask_np,
+    compute_surface_geometry_and_forces_torch,
     compute_surface_geometry_torch,
     extract_moving_window_np,
     helmholtz_velocity_3d,
@@ -288,6 +289,32 @@ def test_dual_manifold_surface_geometry_batch_invariance_and_backward():
     assert float((geo[:, 2:3, 2:-2, 1:-1, 2:-2] - 1.0).abs().max().item()) < 1e-5
     assert float((geo[:, 3:4, 2:-2, 1:-1, 2:-2]).abs().max().item()) < 1e-5
     assert float((geo[:, 4:5, 2:-2, 1:-1, 2:-2] - 0.5).abs().max().item()) < 1e-4
+
+    # 1b. Exact 3D directional surface-force vectors check (Lever 1A):
+    #     On flat substrate z=6 (n = (0,0,+1)), recoil must push DOWN (-z), Marangoni must sweep -x (hot->cold)!
+    x_force = torch.zeros(1, 17, wx, wy, wz)
+    x_force[:, 2:3] = 1.0          # liquid fl = 1
+    x_force[:, 6:7] = 2.0          # p_rec_ch = 2.0
+    x_force[:, 8:9] = T_norm       # dT/dx = +0.5 -> Marangoni (-x)
+    gf = compute_surface_geometry_and_forces_torch(x_force, sdf, half_y=True)
+    # f_rec_z == -2.0 (pushes downward into metal!)
+    assert float((gf[:, 7:8, 2:-2, 1:-1, 2:-2] + 2.0).abs().max().item()) < 1e-5
+    # f_mar_x == -tanh(0.25) < 0 (sweeps from hot +x to cold -x!)
+    assert float((gf[:, 11:12, 2:-2, 1:-1, 2:-2] + float(np.tanh(0.25))).abs().max().item()) < 1e-4
+
+    # 1c. Exact Epoch-0 Kinematic Velocity-Interface Hard Coupling check (Lever 1B):
+    model_zero = DualManifoldTransolver3D(
+        in_ch=17, cond_in=6, local_ch=16, dim=32, depth=2, heads=4, n_slices_s=8, n_slices_v=12, half_y=True
+    ).eval()
+    x_kin = torch.zeros(1, 17, wx, wy, wz)
+    x_kin[:, 1:2] = (sdf / 4.0).clamp(-1.0, 1.0)
+    x_kin[:, 0:1] = torch.sigmoid(3.0 * sdf)
+    x_kin[:, 12:13] = -10.0  # downward u_norm_z = -10
+    cond_kin = torch.zeros(1, 6)
+    cond_kin[:, 2] = 0.10    # step_adv = v_ref * dt / dx = 0.10 -> u_kin_z = -1.0 cell!
+    with torch.no_grad():
+        ok_zero = model_zero(x_kin, cond_kin)
+    assert float((ok_zero["u_kin_cells"][:, 2:3, 2:-2, 1:-1, 2:-2] + 1.0).abs().max().item()) < 1e-5
 
     # 2. Exact batch invariance when sample 0 has FEWER active tokens than sample 1 (padding isolation)
     torch.manual_seed(11)
