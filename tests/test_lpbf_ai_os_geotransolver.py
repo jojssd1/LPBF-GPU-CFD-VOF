@@ -329,6 +329,70 @@ def test_dual_manifold_surface_geometry_batch_invariance_and_backward():
     assert len(grads) > 0 and all(np.isfinite(g) for g in grads)
 
 
+def test_pr_ahs_live_ai_to_warp_cfd_bidirectional_handoff(monkeypatch):
+    """Breakthrough 3 (PR-AHS): verify live AI -> Warp GPUResidentState CFD escalation -> AI return
+    preserves volume, finite temperature/velocity, and seamlessly hands off state in VRAM."""
+    from lpbf_ops.warp_kernels import WARP_AVAILABLE
+    if not (WARP_AVAILABLE and torch.cuda.is_available()):
+        pytest.skip("CUDA + Warp required for live PR-AHS GPU escalation test")
+
+    monkeypatch.setenv("LPBF_GPU_RESIDENT", "1")
+    monkeypatch.setenv("LPBF_SINGLE_PHASE_VOID", "1")
+    monkeypatch.setenv("LPBF_VOID_BASELINE", "plic")
+    monkeypatch.setenv("LPBF_VOID_PHI_THR", "0.05")
+    monkeypatch.setenv("LPBF_TWO_FLUID_ENTHALPY", "1")
+    monkeypatch.setenv("LPBF_VOF_WEYMOUTH_YUE", "1")
+    monkeypatch.setenv("LPBF_SOLID_BLOCK_FL", "0.25")
+    monkeypatch.setenv("LPBF_POWDER_FREEZE_MODE", "1")
+    monkeypatch.setenv("LPBF_NO_SUBSTRATE_REFILL", "1")
+    monkeypatch.setenv("LPBF_MOMENTUM_ADVECTION", "1")
+    monkeypatch.setenv("LPBF_CELL_ALIGNED_RAYS", "1")
+    monkeypatch.setenv("LPBF_RAY_SUBCELL", "2")
+    monkeypatch.setenv("LPBF_RAY_SMOOTH_PASSES", "0")
+
+    mat = TC4MaterialCard(ROOT / "data" / "bayat2019_benchmark" / "bayat2019_tc4_table1_card.json")
+    spec = WindowSpec(nx_back=8, nx_front=8, ny=12, nz_below=12, nz_above=8)
+    model = DualManifoldTransolver3D(
+        in_ch=17, cond_in=6, local_ch=16, dim=32, depth=2, heads=4, n_slices_s=8, n_slices_v=12, half_y=True
+    ).eval()
+    lp = RayTraceLaserParameters(power_w=170.0, r0_m=25e-6, max_bounces=8, rays_per_axis=12, beer_lambert_ell_m=2e-6, y_symmetry=True)
+
+    # Set tight esc_eps_E=0.0 on step 1 to force escalation, then relax on step 2 to verify AI return!
+    solver = HybridSingleTrackSolver(
+        model=model, material=mat, window_spec=spec, laser_params=lp,
+        dx=5.0e-6, n_metal=12, half_y=True, enable_cfd_escalation=True,
+        esc_eps_E=-1.0, device="cuda",
+    )
+    nx, ny, nz, n_metal = 24, 12, 20, 12
+    phi = np.zeros((nx, ny, nz), dtype=np.float32)
+    phi[:, :, :n_metal] = 1.0
+    T = np.full((nx, ny, nz), 300.0, dtype=np.float32)
+    u = np.zeros((3, nx, ny, nz), dtype=np.float32)
+    unmelted = np.zeros((nx, ny, nz), dtype=bool)
+    vol0 = float(phi.sum())
+
+    # Step 1: Forces PR-AHS escalation to exact GPU Warp GPUResidentState CFD!
+    phi1, T1, u1, unm1, d1 = solver.step(
+        phi, T, u, unmelted, beam_x_m=60e-6, beam_y_m=0.0, power_w=170.0, speed_m_s=0.5, dt_macro_s=0.2e-6
+    )
+    assert d1["mode"] == "CFD_ESCALATED"
+    assert d1["n_cfd_substeps"] >= 3
+    assert np.isfinite(T1).all() and float(T1.max()) > 1000.0
+    assert abs(float(phi1.sum()) - vol0) / vol0 < 1e-6
+
+    # Step 2: Relax threshold so control hands cleanly BACK to DualManifold AI reusing CFD's cached q_laser!
+    solver.esc_eps_E = 10.0
+    solver.esc_delta_eta = 10.0
+    solver.esc_throat_cells = -1.0
+    solver.esc_t_max_K = 10000.0
+    phi2, T2, u2, unm2, d2 = solver.step(
+        phi1, T1, u1, unm1, beam_x_m=60.1e-6, beam_y_m=0.0, power_w=170.0, speed_m_s=0.5, dt_macro_s=0.2e-6
+    )
+    assert d2["mode"] == "AI"
+    assert np.isfinite(T2).all() and np.isfinite(phi2).all()
+    assert abs(float(phi2.sum()) - vol0) / vol0 < 2e-3
+
+
 def test_end_to_end_cfd_snapshots_train_and_hybrid_rollout(tmp_path: Path):
     """Full end-to-end smoke test:
       1. Generate real GPU/Warp CFD snapshots with `run_coupled_case.py --ai-snapshot-dir`

@@ -28,7 +28,9 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from lpbf_ops.coupled_step import TC4MaterialCard
+from lpbf_ops.coupled_step import CoupledLPBFConfig, TC4MaterialCard
+from lpbf_ops.faces import build_uniform
+from lpbf_ops.gpu_resident import GPUResidentState, can_use_gpu_resident
 from lpbf_ops.raytrace_laser import RayTraceLaserParameters, trace_keyhole_rays
 from lpbf_ops.recoil import evaporative_heat_flux, recoil_pressure
 from lpbf_ops.warp_kernels import WARP_AVAILABLE, trace_keyhole_rays_device
@@ -46,7 +48,215 @@ from .features import (
 )
 from .optikin import StrangOptiKinTransolver3D, compute_dilated_cold_mask_np
 from .dual_manifold import DualManifoldTransolver3D
-from .strang_physics import ExactThermalStrangStep
+from .strang_physics import ExactThermalStrangStep, interface_area_density_torch
+
+
+def _cell_vel_to_mac_faces(u_cell: np.ndarray, half_y: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Convert cell-centered velocity `(3, nx, ny, nz)` -> MAC staggered faces `(ux_f, uy_f, uz_f)`."""
+    _, nx, ny, nz = u_cell.shape
+    ux = np.zeros((nx + 1, ny, nz), dtype=np.float64)
+    uy = np.zeros((nx, ny + 1, nz), dtype=np.float64)
+    uz = np.zeros((nx, ny, nz + 1), dtype=np.float64)
+    if nx > 1:
+        ux[1:-1, :, :] = 0.5 * (u_cell[0, :-1, :, :] + u_cell[0, 1:, :, :])
+    if ny > 1:
+        uy[:, 1:-1, :] = 0.5 * (u_cell[1, :, :-1, :] + u_cell[1, :, 1:, :])
+    if nz > 1:
+        uz[:, :, 1:-1] = 0.5 * (u_cell[2, :, :, :-1] + u_cell[2, :, :, 1:])
+    if half_y:
+        uy[:, 0, :] = 0.0
+    return ux, uy, uz
+
+
+def _mac_faces_to_cell_vel(u_faces: tuple[np.ndarray, np.ndarray, np.ndarray]) -> np.ndarray:
+    """Average MAC staggered faces `(ux_f, uy_f, uz_f)` -> cell-centered `(3, nx, ny, nz)` float32."""
+    ux_c = 0.5 * (u_faces[0][:-1, :, :] + u_faces[0][1:, :, :])
+    uy_c = 0.5 * (u_faces[1][:, :-1, :] + u_faces[1][:, 1:, :])
+    uz_c = 0.5 * (u_faces[2][:, :, :-1] + u_faces[2][:, :, 1:])
+    return np.stack([ux_c, uy_c, uz_c], axis=0).astype(np.float32)
+
+
+class WarpCFDEscalator:
+    """Breakthrough 3 (PR-AHS): Live GPU Warp Single-Phase Void CFD Escalation Engine.
+
+    Reuses a persistent `GPUResidentState` on CUDA so whenever AI physical self-audit
+    residuals trigger an escalation, `(phi, T, u, unmelted_powder)` are handed directly
+    into certified PLIC-GFM-VOF CFD for `dt_macro_s` (adaptive micro-steps) and seamlessly
+    returned to the neural operator with zero buffer reallocation.
+    """
+
+    def __init__(
+        self,
+        shape: tuple[int, int, int],
+        dx: float,
+        n_metal: int,
+        material: TC4MaterialCard,
+        laser_params: RayTraceLaserParameters,
+        half_y: bool = True,
+        T_boil: float = 3315.0,
+        L_vap: float = 9.7e6,
+        M_mol: float = 0.042638,
+        evap_factor: float = 0.82,
+        T_amb: float = 300.0,
+        cfl_target: float = 0.30,
+        dt_min: float = 1.0e-8,
+        dt_max: float = 6.0e-8,
+        flow_cfg: CoupledLPBFConfig | None = None,
+    ):
+        self.shape = tuple(int(v) for v in shape)
+        self.dx = float(dx)
+        self.n_metal = int(n_metal)
+        self.material = material
+        self.laser_params = laser_params
+        self.half_y = bool(half_y)
+        self.cfl_target = float(cfl_target)
+        self.dt_min = float(dt_min)
+        self.dt_max = float(dt_max)
+        self.mesh = build_uniform(*self.shape, self.dx, self.dx, self.dx)
+
+        if flow_cfg is not None:
+            self.flow_cfg = flow_cfg
+        else:
+            self.flow_cfg = CoupledLPBFConfig(
+                rho_liquid=float(material.rho_s),
+                rho_gas=1.6,
+                mu_liquid=0.005,
+                mu_gas=1.8e-5,
+                sigma=1.5,
+                dgamma_dT=-0.00026,
+                mushy_C=1.0e6,
+                mushy_eps=1.0e-4,
+                recoil_factor=0.54,
+                T_boil_K=float(T_boil),
+                L_vap_J_per_kg=float(L_vap),
+                M_mol_kg_per_mol=float(M_mol),
+                evap_factor=float(evap_factor),
+                T_ambient_K=float(T_amb),
+                bottom_temperature_K=float(T_amb),
+                enable_recoil=True,
+                enable_marangoni=True,
+                enable_evaporation=True,
+                recoil_in_gfm=True,
+                capillary_theta=0.25,
+                laser_mode="raytrace",
+                projection="warp",
+                preconditioner="mg",
+                use_warp=True,
+                warp_precision="fp64",
+                mg_precision="fp64",
+                projection_rtol=1.0e-11,
+                viscous_rtol=1.0e-7,
+                warp_graph_block=4,
+                vof_backend="warp",
+                forces_backend="warp",
+                viscous_backend="warp",
+                thermal_backend="warp",
+                n_metal_layers=int(n_metal),
+                freeze_solid_surface=False,
+                pin_solid_substrate=True,
+                symmetry=(1, -1) if half_y else None,
+            )
+        self._state: GPUResidentState | None = None
+
+    def _sync_state(
+        self,
+        phi: np.ndarray,
+        T: np.ndarray,
+        u_cell: np.ndarray,
+        unmelted_powder: np.ndarray,
+    ) -> GPUResidentState:
+        import warp as wp
+        nx, ny, nz = self.shape
+        u_faces = _cell_vel_to_mac_faces(u_cell, half_y=self.half_y)
+        if self._state is None:
+            p0 = np.zeros(self.shape, dtype=np.float64)
+            self._state = GPUResidentState.from_numpy(
+                phi=phi.astype(np.float64),
+                temperature=T.astype(np.float64),
+                velocity=u_faces,
+                pressure=p0,
+                mesh=self.mesh,
+                material=self.material,
+                flow_cfg=self.flow_cfg,
+            )
+        else:
+            st = self._state
+            nc = st.nc
+            phi_f64 = np.ascontiguousarray(phi, dtype=np.float64).ravel()
+            T_f64 = np.ascontiguousarray(T, dtype=np.float64).ravel()
+            fl_f64 = np.ascontiguousarray(self.material.liquid_fraction(T_f64), dtype=np.float64).ravel()
+            wp.copy(st.phi, wp.from_numpy(phi_f64, device="cpu"), count=nc)
+            wp.copy(st.phi_prev, st.phi, count=nc)
+            wp.copy(st.T, wp.from_numpy(T_f64, device="cpu"), count=nc)
+            wp.copy(st.fl, wp.from_numpy(fl_f64, device="cpu"), count=nc)
+            wp.copy(st.ux, wp.from_numpy(np.ascontiguousarray(u_faces[0], dtype=np.float64).ravel(), device="cpu"))
+            wp.copy(st.uy, wp.from_numpy(np.ascontiguousarray(u_faces[1], dtype=np.float64).ravel(), device="cpu"))
+            wp.copy(st.uz, wp.from_numpy(np.ascontiguousarray(u_faces[2], dtype=np.float64).ravel(), device="cpu"))
+            st.proj.x.zero_()
+            if hasattr(st, "_volume"):
+                delattr(st, "_volume")
+
+        # Synchronize exact monotonic unmelted-powder mask
+        pw_i32 = np.ascontiguousarray(unmelted_powder.astype(np.int32)).ravel()
+        if self._state._unmelted_powder is None:
+            self._state._unmelted_powder = wp.from_numpy(pw_i32.copy(), device="cuda")
+        else:
+            wp.copy(self._state._unmelted_powder, wp.from_numpy(pw_i32, device="cpu"), count=self._state.nc)
+        return self._state
+
+    def advance_macro_step(
+        self,
+        phi: np.ndarray,
+        T: np.ndarray,
+        u_cell: np.ndarray,
+        unmelted_powder: np.ndarray,
+        beam_x_m: float,
+        beam_y_m: float,
+        power_w: float,
+        speed_m_s: float,
+        dt_macro_s: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
+        """Advance `(phi, T, u)` across `dt_macro_s` using exact adaptive GPU Warp CFD."""
+        t0 = time.perf_counter()
+        st = self._sync_state(phi, T, u_cell, unmelted_powder)
+        step_laser = (
+            replace(self.laser_params, power_w=float(power_w), y_symmetry=bool(self.half_y))
+            if float(power_w) > 1e-6 else None
+        )
+        t_el = 0.0
+        dt_cur = min(self.dt_max, max(self.dt_min, 0.25 * float(dt_macro_s)))
+        n_sub = 0
+        last_diag: dict = {}
+        while t_el < float(dt_macro_s) - 1e-14 and n_sub < 500:
+            dt_step = min(dt_cur, float(dt_macro_s) - t_el)
+            bx = float(beam_x_m) + float(speed_m_s) * t_el
+            last_diag = st.step(dt=dt_step, laser_params=step_laser, beam_xy=(bx, float(beam_y_m)), need_full_diag=False)
+            t_el += dt_step
+            n_sub += 1
+            rate = float(last_diag.get("momentum_rate_s", last_diag.get("u_max_m_s", 0.0) / self.dx))
+            dt_cand = self.cfl_target / max(rate, 1e-12)
+            dt_cur = min(self.dt_max, max(self.dt_min, min(dt_cand, 1.25 * dt_step)))
+
+        phi_n, T_n, _, u_f_n, _ = st.snapshot_to_numpy()
+        q_n = st.q_laser_vol.numpy().reshape(self.shape).astype(np.float32)
+        u_c_n = _mac_faces_to_cell_vel(u_f_n)
+        unmelted_n = st._unmelted_powder.numpy().reshape(self.shape) > 0
+        wall_ms = (time.perf_counter() - t0) * 1e3
+        linfo = last_diag.get("laser", {})
+        return (
+            phi_n.astype(np.float32),
+            T_n.astype(np.float32),
+            u_c_n,
+            unmelted_n,
+            q_n,
+            {
+                "n_cfd_substeps": n_sub,
+                "eta_eff": float(linfo.get("effective_absorptivity", 0.0)),
+                "max_bounces": int(linfo.get("max_bounces_observed", 0)),
+                "div_linf": float(last_diag.get("div_linf", 0.0)),
+                "cfd_wall_ms": wall_ms,
+            },
+        )
 
 
 def compute_melt_and_keyhole_metrics(
@@ -209,6 +419,12 @@ class HybridSingleTrackSolver:
         pc_midpoint: bool = False,
         strang_split: bool | None = None,
         cold_dilate_cells: int = 4,
+        enable_cfd_escalation: bool = False,
+        esc_eps_E: float = 0.35,
+        esc_delta_eta: float = 0.12,
+        esc_throat_cells: float = 2.0,
+        esc_t_max_K: float = 5400.0,
+        cfd_escalator: WarpCFDEscalator | None = None,
         use_amp: bool = True,
         device: str | None = None,
     ):
@@ -233,6 +449,12 @@ class HybridSingleTrackSolver:
             if strang_split is None else strang_split
         )
         self.cold_dilate_cells = int(cold_dilate_cells)
+        self.enable_cfd_escalation = bool(enable_cfd_escalation)
+        self.esc_eps_E = float(esc_eps_E)
+        self.esc_delta_eta = float(esc_delta_eta)
+        self.esc_throat_cells = float(esc_throat_cells)
+        self.esc_t_max_K = float(esc_t_max_K)
+        self._cfd_escalator: WarpCFDEscalator | None = cfd_escalator
         self.use_amp = bool(use_amp and self.device.type == "cuda" and torch.cuda.is_bf16_supported())
         self.enthalpy = EnthalpyConverterTorch(material, T_amb=T_amb, device=str(self.device))
         self.strang_thermal = (
@@ -578,19 +800,72 @@ class HybridSingleTrackSolver:
         t_end = time.perf_counter()
 
         # Pillar 4: Zero-GT online physics self-audit residuals for PR-AHS escalation
+        # Include exact evaporative energy sink E_evap_J in First-Law window energy balance!
         cell_vol = self.dx ** 3
         H_before = material_enthalpy_unclamped(self.material, T_w.astype(np.float64))
         H_after = material_enthalpy_unclamped(self.material, T_next_w.astype(np.float64))
         dE_win_J = float(((phi_next_w * H_after) - (phi_w * H_before)).sum()) * cell_vol
         E_laser_J = float(q_eff_w.sum()) * cell_vol * float(dt_macro_s)
-        eps_E = abs(dE_win_J - E_laser_J) / max(abs(E_laser_J), 1e-12) if E_laser_J > 1e-12 else 0.0
+        T_avg_w = 0.5 * (T_w + T_next_w)
+        phi_avg_w = 0.5 * (phi_w + phi_next_w)
+        area_w = interface_area_density_torch(
+            torch.from_numpy(phi_avg_w[None, None]), self.dx, half_y=self.half_y
+        )[0, 0].numpy()
+        ev_mask = (phi_avg_w >= 0.05) & (T_avg_w >= float(self.material.T_sol))
+        E_evap_J = 0.0
+        if ev_mask.any():
+            q_ev_arr = evaporative_heat_flux(
+                T_avg_w[ev_mask].astype(np.float64),
+                beta=self.evap_factor, T_boil=self.T_boil, L_vap=self.L_vap, M=self.M_mol,
+            )
+            E_evap_J = float((q_ev_arr * area_w[ev_mask]).sum()) * cell_vol * float(dt_macro_s)
+        E_net_phys = E_laser_J - E_evap_J
+        eps_E = abs(dE_win_J - E_net_phys) / max(abs(E_laser_J), 1e-12) if E_laser_J > 1e-12 else 0.0
+
         eta_now = float(laser_info.get("effective_absorptivity", 0.0))
         delta_eta = abs(eta_now - self._prev_eta) if self._prev_eta is not None else 0.0
-        self._prev_eta = eta_now
         throat_cells = estimate_keyhole_throat_cells(phi_next, self.n_metal, half_y=self.half_y)
-        escalate_flag = bool((eps_E > 0.50) or (delta_eta > 0.15) or (0.0 < throat_cells <= 2.0))
+        T_max_pred = float(T_next[phi_next > 0.5].max()) if (phi_next > 0.5).any() else self.T_amb
+        escalate_flag = bool(
+            (eps_E > self.esc_eps_E)
+            or (delta_eta > self.esc_delta_eta)
+            or (0.0 < throat_cells <= self.esc_throat_cells)
+            or (T_max_pred > self.esc_t_max_K)
+        )
+
+        # Breakthrough 3 (PR-AHS): Live GPU Warp CFD Escalation when physical alarm triggers!
+        mode = "AI"
+        n_cfd_sub = 0
+        if self.enable_cfd_escalation and escalate_flag and q_laser_override is None:
+            if self._cfd_escalator is None:
+                self._cfd_escalator = WarpCFDEscalator(
+                    shape=(nx, ny, nz), dx=self.dx, n_metal=self.n_metal,
+                    material=self.material, laser_params=self.laser_params,
+                    half_y=self.half_y, T_boil=self.T_boil, L_vap=self.L_vap,
+                    M_mol=self.M_mol, evap_factor=self.evap_factor, T_amb=self.T_amb,
+                )
+            phi_next, T_next, u_next, unmelted_next, q_cfd_end, cfd_info = self._cfd_escalator.advance_macro_step(
+                phi=phi, T=T, u_cell=u, unmelted_powder=unmelted_powder,
+                beam_x_m=beam_x_m, beam_y_m=beam_y_m, power_w=power_w,
+                speed_m_s=speed_m_s, dt_macro_s=dt_macro_s,
+            )
+            # Cache exact CFD laser field for next AI Strang step
+            self._cached_q_laser = q_cfd_end
+            self._cached_laser_info = {
+                "effective_absorptivity": cfd_info["eta_eff"],
+                "max_bounces_observed": cfd_info["max_bounces"],
+                "backend": "warp_cfd_escalated",
+            }
+            eta_now = cfd_info["eta_eff"]
+            n_cfd_sub = int(cfd_info["n_cfd_substeps"])
+            mode = "CFD_ESCALATED"
+            t_end = time.perf_counter()
+
+        self._prev_eta = eta_now
 
         diag = {
+            "mode": mode,
+            "n_cfd_substeps": n_cfd_sub,
             "eta_eff": eta_now,
             "eta_mid": eta_mid,
             "max_bounces": int(laser_info.get("max_bounces_observed", 0)),

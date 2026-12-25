@@ -30,6 +30,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .features import sdf_to_phi_torch, volume_conserving_shift_sdf
+from .transolver3d import ResBlock3D
 from .optikin import (
     _central_diff_x,
     _central_diff_y,
@@ -379,15 +380,9 @@ class DualManifoldTransolver3D(nn.Module):
         self.max_adv_cells = float(max_adv_cells)
         self.half_y = bool(half_y)
 
-        # Ultra-lightweight 1-layer stride-1 local 3x3x3 stencil extractor (NO downsampling!)
-        g_loc = min(8, local_ch)
-        while local_ch % g_loc != 0 and g_loc > 1:
-            g_loc -= 1
-        self.local_stencil = nn.Sequential(
-            nn.Conv3d(in_ch, local_ch, kernel_size=3, stride=1, padding=1, bias=False),
-            nn.GroupNorm(g_loc, local_ch),
-            nn.SiLU(inplace=True),
-        )
+        # Lightweight 2-layer full-resolution residual 3x3x3 stencil extractor (receptive field = 5 cells,
+        # ZERO downsampling!) so Stream S & Stream V resolve the steep 4-5 cell keyhole-tip gradient.
+        self.local_stencil = ResBlock3D(in_ch, local_ch, stride=1)
 
         # Pointwise Manifold Token Encoders (Full Resolution!)
         # Stream S input: in_ch (17) + 5 exact surface geometry invariants + local_ch

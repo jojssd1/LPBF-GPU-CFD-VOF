@@ -31,7 +31,7 @@ from .optikin import (
 from .strang_physics import ExactThermalStrangStep, interface_area_density_torch
 from .dual_manifold import DualManifoldTransolver3D, compute_surface_geometry_torch
 from .physics_losses import OSGeoTransolverLoss
-from .hybrid_rollout import HybridSingleTrackSolver
+from .hybrid_rollout import HybridSingleTrackSolver, WarpCFDEscalator
 
 __all__ = [
     "WindowSpec",
@@ -57,4 +57,5 @@ __all__ = [
     "helmholtz_velocity_3d",
     "OSGeoTransolverLoss",
     "HybridSingleTrackSolver",
+    "WarpCFDEscalator",
 ]
