@@ -46,6 +46,18 @@ from .neural_ns import (
     universal_velocity_scale,
 )
 from .fast_warp_transport import FastWarpTransportEngine, gpu_narrow_sdf_torch
+from .neural_poisson import (
+    OpCondLinearMG,
+    apply_gfm_poisson_3d,
+    build_matrix_stencil_features,
+    damped_jacobi_smooth_3d,
+    jacobi_pcg_baseline,
+)
+from .neural_piso import (
+    NeuralPISOSolver,
+    NeuralPoissonProjectorHook,
+    NeuralPoissonStats,
+)
 from .physics_losses import OSGeoTransolverLoss
 from .hybrid_rollout import HybridSingleTrackSolver, WarpCFDEscalator
 
@@ -68,6 +80,14 @@ __all__ = [
     "ExactWarpTransportEngine",
     "FastWarpTransportEngine",
     "gpu_narrow_sdf_torch",
+    "OpCondLinearMG",
+    "apply_gfm_poisson_3d",
+    "build_matrix_stencil_features",
+    "damped_jacobi_smooth_3d",
+    "jacobi_pcg_baseline",
+    "NeuralPISOSolver",
+    "NeuralPoissonProjectorHook",
+    "NeuralPoissonStats",
     "NeuralNSSolver",
     "build_local_ns_features_torch",
     "build_universal_ns_cond",

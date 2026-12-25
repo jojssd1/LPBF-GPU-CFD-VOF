@@ -1,0 +1,193 @@
+# -*- coding: utf-8 -*-
+"""Mathematical theorem & solver tests for Neural-Poisson v4.0 (OpCondLinearMG)."""
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from lpbf_ai.neural_poisson import (
+    OpCondLinearMG,
+    apply_gfm_poisson_3d,
+    jacobi_pcg_baseline,
+)
+from lpbf_ai.neural_piso import (
+    NeuralPoissonProjectorHook,
+    _compute_tight_bbox,
+    _solve_mixed_precision_neural_fcg,
+)
+
+
+def _make_synthetic_gfm_system(B: int = 1, Nx: int = 16, Ny: int = 12, Nz: int = 20):
+    """Build a realistic SPD 3D keyhole GFM Poisson matrix (Dirichlet free surface + Neumann solid)."""
+    active = torch.zeros((B, 1, Nx, Ny, Nz), dtype=torch.float32)
+    # Melt pool bowl: active liquid cells inside solid substrate + cavity void above
+    active[:, :, 3:13, 0:7, 4:14] = 1.0
+    # Keyhole cavity carved into top-center of melt pool (void Dirichlet p=0!)
+    active[:, :, 6:10, 0:3, 9:14] = 0.0
+
+    # Uniform face conductance = 1.0 inside active liquid, 0 on solid/void faces
+    cx = active[:, :, :-1, :, :] * active[:, :, 1:, :, :]
+    cy = active[:, :, :, :-1, :] * active[:, :, :, 1:, :]
+    cz = active[:, :, :, :, :-1] * active[:, :, :, :, 1:]
+
+    # Free-surface cells adjacent to void (z >= 9 cavity or z == 13 top) carry Dirichlet conductance +1.0!
+    diag = torch.zeros_like(active)
+    diag[:, :, :-1, :, :] += cx
+    diag[:, :, 1:, :, :] += cx
+    diag[:, :, :, :-1, :] += cy
+    diag[:, :, :, 1:, :] += cy
+    diag[:, :, :, :, :-1] += cz
+    diag[:, :, :, :, 1:] += cz
+
+    # Add Dirichlet coupling to void cells (making A strictly SPD!)
+    void_mask = torch.zeros_like(active)
+    void_mask[:, :, :, :, 14:] = 1.0
+    void_mask[:, :, 6:10, 0:3, 9:14] = 1.0
+    # Count 6-neighbor void faces
+    n_void = torch.zeros_like(active)
+    n_void[:, :, :-1, :, :] += void_mask[:, :, 1:, :, :]
+    n_void[:, :, 1:, :, :] += void_mask[:, :, :-1, :, :]
+    n_void[:, :, :, :-1, :] += void_mask[:, :, :, 1:, :]
+    n_void[:, :, :, 1:, :] += void_mask[:, :, :, :-1, :]
+    n_void[:, :, :, :, :-1] += void_mask[:, :, :, :, 1:]
+    n_void[:, :, :, :, 1:] += void_mask[:, :, :, :, :-1]
+    diag = diag + n_void * active
+    diag = torch.where(active > 0.5, diag.clamp_min(1e-3), torch.ones_like(diag))
+    return cx, cy, cz, diag, active
+
+
+def test_gfm_poisson_operator_exact_spd():
+    """Verify 7-point GFM Poisson operator is strictly symmetric positive definite on active cells."""
+    torch.manual_seed(0)
+    cx, cy, cz, diag, active = _make_synthetic_gfm_system()
+    x = torch.randn_like(active) * active
+    y = torch.randn_like(active) * active
+    ax = apply_gfm_poisson_3d(x, cx, cy, cz, diag, active)
+    ay = apply_gfm_poisson_3d(y, cx, cy, cz, diag, active)
+    sym_err = abs(float((x * ay).sum() - (y * ax).sum())) / max(float((x * ax).sum().abs()), 1.0)
+    assert sym_err < 1e-6, f"Operator broke symmetry: {sym_err}"
+    assert float((x * ax).sum()) > 0.0, "Operator must be strictly positive definite!"
+
+
+def test_opcond_linear_mg_exact_linearity_scale_equivariance_and_zero_fixed_point():
+    """Verify M_theta(A, a*r1 + b*r2) == a*M_theta(A, r1) + b*M_theta(A, r2) and M(0) == 0."""
+    torch.manual_seed(42)
+    cx, cy, cz, diag, active = _make_synthetic_gfm_system()
+    model = OpCondLinearMG(c0=12, c1=24, c2=32, n_smooth=2).eval()
+
+    with torch.no_grad():
+        ctx = model.encode_operator(cx, cy, cz, diag, active)
+        # 1. Exact zero fixed point
+        z0 = model.apply_precond(torch.zeros_like(active), ctx, cx, cy, cz, diag, active)
+        assert float(z0.abs().max()) == 0.0
+
+        # 2. Exact superposition linearity (implies exact 10x / 100x recoil-pressure scale equivariance!)
+        r1 = torch.randn_like(active) * active
+        r2 = torch.randn_like(active) * active
+        alpha, beta = 7.3, -2.9
+        z1 = model.apply_precond(r1, ctx, cx, cy, cz, diag, active)
+        z2 = model.apply_precond(r2, ctx, cx, cy, cz, diag, active)
+        z12 = model.apply_precond(alpha * r1 + beta * r2, ctx, cx, cy, cz, diag, active)
+        rel_lin = float((z12 - (alpha * z1 + beta * z2)).norm() / (z12.norm() + 1e-12))
+        assert rel_lin < 1e-5, f"OpCondLinearMG broke exact linearity: rel_err={rel_lin:.3e}"
+
+        # 3. Exact 10x scale equivariance of full K-iteration MinRes solve!
+        out1 = model.solve_iterative(r1, cx, cy, cz, diag, active, n_iters=4)
+        out10 = model.solve_iterative(10.0 * r1, cx, cy, cz, diag, active, n_iters=4)
+        rel_scale = float((out10["p"] - 10.0 * out1["p"]).norm() / (out10["p"].norm() + 1e-12))
+        assert rel_scale < 1e-5, f"Iterative solve broke 10x scale equivariance: {rel_scale:.3e}"
+
+
+def test_guaranteed_monotonic_residual_descent_and_lossless_fcg():
+    """Verify MinRes residual strictly decreases every step & Neural-FCG converges to rtol=1e-6."""
+    torch.manual_seed(7)
+    cx, cy, cz, diag, active = _make_synthetic_gfm_system()
+    model = OpCondLinearMG(c0=12, c1=24, c2=32, n_smooth=2).eval()
+    b = torch.randn_like(active) * active
+
+    with torch.no_grad():
+        out = model.solve_iterative(b, cx, cy, cz, diag, active, n_iters=5)
+        hist = [float(v.item()) for v in out["rel_hist"]]
+        assert hist[0] < 1.0
+        for k in range(len(hist) - 1):
+            assert hist[k + 1] <= hist[k] + 1e-6, f"Residual failed monotonic descent: {hist}"
+
+        p_fcg, curve_fcg = model.solve_neural_fcg(b, cx, cy, cz, diag, active, rtol=1e-6, max_iters=30)
+        _, curve_jac = jacobi_pcg_baseline(b, cx, cy, cz, diag, active, rtol=1e-6, max_iters=80)
+        assert curve_fcg[-1] <= 1e-6, f"Neural-FCG did not converge: {curve_fcg[-1]:.3e}"
+        assert len(curve_fcg) < len(curve_jac), f"Even untrained Neural-FCG ({len(curve_fcg)}) should beat Jacobi-PCG ({len(curve_jac)})!"
+
+
+def test_tight_bbox_and_mixed_precision_neural_fcg_fp64():
+    """Verify exact bbox enclosure, y=0 symmetry preservation, and FP64-outer Neural-FCG."""
+    torch.manual_seed(11)
+    # 1. Tight bbox test with scattered active patch + y=0 symmetry
+    act = torch.zeros((48, 28, 64), dtype=torch.bool)
+    act[18:27, 0:6, 30:41] = True
+    bbox = _compute_tight_bbox(act, half_y=True, margin=4, mult=4)
+    assert bbox is not None
+    x0, x1, y0, y1, z0, z1 = bbox
+    assert y0 == 0, "half_y=True must pin y0 == 0 symmetry plane"
+    assert (x1 - x0) % 4 == 0 and (y1 - y0) % 4 == 0 and (z1 - z0) % 4 == 0
+    # Zero active cells outside bbox!
+    inside = torch.zeros_like(act)
+    inside[x0:x1, y0:y1, z0:z1] = True
+    assert not bool((act & ~inside).any().item()), "Active cells leaked outside tight bbox!"
+
+    # 2. Mixed-precision FP64-outer / FP32-Neural-MG FCG must hit FP64 rtol=1e-9!
+    cx, cy, cz, diag, active = _make_synthetic_gfm_system()
+    model = OpCondLinearMG(c0=12, c1=24, c2=32, n_smooth=2).eval()
+    b64 = (torch.randn_like(active, dtype=torch.float64) * active.double())
+    with torch.no_grad():
+        p64, iters, rel = _solve_mixed_precision_neural_fcg(
+            model,
+            b64,
+            cx.double(),
+            cy.double(),
+            cz.double(),
+            diag.double(),
+            active.double(),
+            d_scale=1.0,
+            rtol=1e-9,
+            max_iters=60,
+        )
+    assert rel <= 1e-9, f"Mixed-precision FP64 Neural-FCG failed to reach 1e-9: rel={rel:.3e} ({iters} iters)"
+    r_check = b64 - apply_gfm_poisson_3d(p64, cx.double(), cy.double(), cz.double(), diag.double(), active.double())
+    rel_check = float(torch.linalg.vector_norm(r_check) / torch.linalg.vector_norm(b64))
+    assert rel_check <= 1e-9
+
+
+def test_projector_hook_clean_attach_detach_restoration():
+    """Verify NeuralPoissonProjectorHook cleanly restores all original projector attributes."""
+    class _DummyProj:
+        def __init__(self):
+            self.graph_ok = True
+            self.graph = "orig_graph"
+            self.block = 4
+            self.fine_shape = (16, 12, 16)
+        def _build_mg_levels_from_outer(self, *a, **k): return "orig_mg"
+        def precondition(self): return "orig_precond"
+        def iteration(self): return "orig_iter"
+
+    proj = _DummyProj()
+    model = OpCondLinearMG(c0=8, c1=16, c2=24, n_smooth=1).eval()
+    with NeuralPoissonProjectorHook(proj, model, mode="standalone", n_iters=3) as hook:
+        assert proj.graph_ok is False
+        assert proj.graph is None
+        assert proj.block == 1
+        assert proj._build_mg_levels_from_outer() is None
+        assert proj.precondition() is None
+        assert hook.stats.n_solves == 0
+
+    assert proj.graph_ok is True
+    assert proj.graph == "orig_graph"
+    assert proj.block == 4
+    assert proj._build_mg_levels_from_outer() == "orig_mg"
+    assert proj.precondition() == "orig_precond"
+    assert proj.iteration() == "orig_iter"
