@@ -35,29 +35,42 @@ SIGMA_SB = 5.670374419e-8  # W/(m^2 K^4)
 
 
 def interface_area_density_torch(phi: torch.Tensor, dx: float, half_y: bool = True) -> torch.Tensor:
-    """Compute volumetric free-surface area density a_Gamma = |grad(phi)| [1/m] on metal cells.
+    """Compute volumetric free-surface area density a_Gamma [1/m] on metal cells.
 
-    Matches the central-difference stencil in `lpbf_ops/two_fluid_thermal.py` with
-    zero-Neumann / half-Y symmetry at boundaries.
-    Args:
-      phi: (B, 1, X, Y, Z) VOF fraction in [0, 1]
-    Returns:
-      area_dens: (B, 1, X, Y, Z) [1/m], zero on pure void (phi < 0.05)
+    Combines central-difference |grad(phi)| with 6-neighbor exposed-void face area
+    density so concave keyhole corners and low-phi sigmoid surface wisps touching gas
+    receive full physical PLIC-scale (~1/dx) evaporative area rather than collapsing
+    to ~0.08/dx and overheating.
     """
-    inv_2dx = 0.5 / float(dx)
+    inv_dx = 1.0 / float(dx)
+    inv_2dx = 0.5 * inv_dx
+
     px = F.pad(phi, (0, 0, 0, 0, 1, 1), mode="replicate")
-    gx = (px[:, :, 2:, :, :] - px[:, :, :-2, :, :]) * inv_2dx
-
     py = F.pad(phi, (0, 0, 1, 1, 0, 0), mode="replicate")
-    gy = (py[:, :, :, 2:, :] - py[:, :, :, :-2, :]) * inv_2dx
-
     pz = F.pad(phi, (1, 1, 0, 0, 0, 0), mode="replicate")
-    gz = (pz[:, :, :, :, 2:] - pz[:, :, :, :, :-2]) * inv_2dx
 
+    gx = (px[:, :, 2:, :, :] - px[:, :, :-2, :, :]) * inv_2dx
+    gy = (py[:, :, :, 2:, :] - py[:, :, :, :-2, :]) * inv_2dx
+    gz = (pz[:, :, :, :, 2:] - pz[:, :, :, :, :-2]) * inv_2dx
     grad_mag = torch.sqrt(gx * gx + gy * gy + gz * gz + 1.0e-12)
-    # Smooth gate matching single-phase void metal active set (phi >= 0.05)
-    metal_gate = torch.clamp((phi - 0.02) / 0.08, 0.0, 1.0)
-    return grad_mag * metal_gate
+
+    # Exposed gas-neighbor face count (smooth indicator for neighbors with phi < 0.25)
+    def _is_void(p_nb: torch.Tensor) -> torch.Tensor:
+        return torch.sigmoid(16.0 * (0.25 - p_nb))
+
+    n_void_faces = (
+        _is_void(px[:, :, :-2, :, :]) + _is_void(px[:, :, 2:, :, :])
+        + _is_void(py[:, :, :, :-2, :]) + _is_void(py[:, :, :, 2:, :])
+        + _is_void(pz[:, :, :, :, :-2]) + _is_void(pz[:, :, :, :, 2:])
+    )
+    # Physical cell-face area density capped at ~1.5/dx for exposed cells (matching PLIC void_area)
+    face_area = torch.clamp(n_void_faces, 0.0, 1.5) * inv_dx
+    # If the cell itself is a low-phi wisp (phi in [0.05, 0.35]) exposed to void, ensure full 1/dx cooling
+    wisp_boost = torch.sigmoid(16.0 * (0.35 - phi)) * inv_dx
+    area_raw = torch.maximum(grad_mag, torch.maximum(face_area, wisp_boost * torch.clamp(n_void_faces, 0.0, 1.0)))
+
+    metal_gate = torch.clamp((phi - 0.02) / 0.06, 0.0, 1.0)
+    return area_raw * metal_gate
 
 
 class ExactThermalStrangStep(nn.Module):
@@ -172,22 +185,22 @@ class ExactThermalStrangStep(nn.Module):
         # Metal mask and free-surface area density a_Gamma [1/m]
         phi_eff = torch.clamp(phi_f, 0.0, 1.0)
         metal_active = (phi_eff >= 0.05).to(phi_f.dtype)
-        # Safe metal fraction denominator matching true partial-VOF enthalpy scaling
-        phi_denom = torch.clamp(phi_eff, min=0.15)
+        # Prevent excessive 1/phi laser amplification on smooth-sigmoid wisps (phi ~ 0.05..0.20)
+        phi_denom = torch.clamp(phi_eff, min=0.25)
         area_dens = interface_area_density_torch(phi_eff, self.dx, half_y=self.half_y)
 
-        # Pairwise metal-contact mask across 6 faces (insulating metal-gas faces, full contact metal-metal)
+        # Pairwise metal-contact mask across 6 faces:
+        # Require phi >= 0.35 on BOTH sides so 1-cell air gaps between separate powder spheres
+        # (where smooth sigmoid(3 * -0.5) = 0.18) stay thermally insulated just like PLIC!
         p_pad_x = F.pad(phi_eff, (0, 0, 0, 0, 1, 1), mode="constant", value=0.0)
         p_pad_y = F.pad(phi_eff, (0, 0, 1, 1, 0, 0), mode="constant", value=0.0)
         if self.half_y:
-            # Mirror symmetry at j=0: left neighbor equals j=0
             p_pad_y[:, :, :, 0:1, :] = phi_eff[:, :, :, 0:1, :]
         p_pad_z = F.pad(phi_eff, (1, 1, 0, 0, 0, 0), mode="constant", value=0.0)
 
-        # Contact factor matches pairwise metal-contact conduction in two_fluid_thermal.py
         def _contact(pa: torch.Tensor, pb: torch.Tensor) -> torch.Tensor:
-            both = ((pa >= 0.05) & (pb >= 0.05)).to(pa.dtype)
-            return both * torch.clamp(torch.maximum(pa, pb) / 0.5, 0.0, 1.0)
+            both = ((pa >= 0.35) & (pb >= 0.35)).to(pa.dtype)
+            return both * torch.clamp(torch.minimum(pa, pb) / 0.5, 0.0, 1.0)
 
         cx_m = _contact(phi_eff, p_pad_x[:, :, :-2, :, :])
         cx_p = _contact(phi_eff, p_pad_x[:, :, 2:, :, :])
@@ -225,16 +238,21 @@ class ExactThermalStrangStep(nn.Module):
             dH_drive = (dt_sub * (q_cond + q_f) / phi_denom) * inv_H
             H_star = torch.clamp(H_cur + dH_drive * metal_active, min=-0.1, max=3.5)
 
-            # 3. Unconditionally stable Newton-damped semi-implicit HK evaporation + radiation
-            T_star = self.enthalpy.H_norm_to_temp(H_star)
-            q_surf, dq_surf_dT = self._evap_and_rad_flux(T_star)
-            q_vol_sink = q_surf * area_dens / phi_denom          # W/m^3 of metal
-            dq_vol_dT = dq_surf_dT * area_dens / phi_denom       # W/(m^3 K)
-            denom_imp = 1.0 + (dt_sub / torch.clamp(rhocp, min=1.0e5)) * dq_vol_dT
-            dH_sink = (dt_sub * q_vol_sink / denom_imp) * inv_H
-            H_cur = torch.clamp(H_star - dH_sink * metal_active, min=-0.1, max=3.5)
-            # Keep pure void cleanly at ambient enthalpy (H_norm = 0)
-            H_cur = torch.where(phi_eff >= 0.05, H_cur, torch.zeros_like(H_cur))
+            # 3. Exact 4-iteration Backward Euler solve for stiff exponential HK evaporation + radiation:
+            #    H_new + (dt_sub * area_dens / (phi_denom * H_scale)) * q_surf(T(H_new)) = H_star
+            # Matches `_void_evap_implicit` in two_fluid_thermal.py (eliminates 1-step Newton lag!).
+            H_ev = H_star
+            area_coeff = (dt_sub * area_dens / phi_denom) * inv_H
+            for _ in range(4):
+                T_ev = self.enthalpy.H_norm_to_temp(H_ev)
+                q_surf, dq_surf_dT = self._evap_and_rad_flux(T_ev)
+                # Residual r(H) = H + area_coeff * q_surf(T(H)) - H_star
+                res = (H_ev - H_star) + area_coeff * q_surf
+                # dT/dH_norm = H_scale / rhocp
+                dr_dH = 1.0 + area_coeff * dq_surf_dT * (self.H_scale / torch.clamp(rhocp, min=1.0e5))
+                step_H = torch.clamp(res / torch.clamp(dr_dH, min=1.0), min=-0.8, max=0.8)
+                H_ev = torch.clamp(H_ev - step_H * metal_active, min=0.0, max=3.5)
+            H_cur = torch.where(phi_eff >= 0.05, H_ev, torch.zeros_like(H_ev))
 
         T_out = self.enthalpy.H_norm_to_temp(H_cur)
         fl_out = self.enthalpy.temp_to_fl(T_out)

@@ -437,7 +437,16 @@ class HybridSingleTrackSolver:
             cond_t = torch.from_numpy(cond_np[None]).to(self.device)
             freeze_t = torch.from_numpy(cold_mask_w[None, None]).to(self.device)
             mobile_t = 1.0 - freeze_t
-            target_vol_t = (phi_w_t * mobile_t).sum(dim=(1, 2, 3, 4), keepdim=True)
+            # Restrict volume-conservation level-set shift strictly to MOLTEN liquid free-surface
+            # cells so solid/mushy powder overhangs never get artificially thinned!
+            fl_half_t = torch.from_numpy(feats16[2:3][None]).to(self.device)
+            sdf_in_t = torch.from_numpy(sdf_w[None, None]).to(self.device)
+            liq_iface_t = mobile_t * (fl_half_t > 0.20).to(mobile_t.dtype) * (sdf_in_t.abs() <= 2.5).to(mobile_t.dtype)
+            if float(liq_iface_t.sum().item()) >= 16.0:
+                vol_mask_t = liq_iface_t
+            else:
+                vol_mask_t = mobile_t
+            target_vol_t = (phi_w_t * vol_mask_t).sum(dim=(1, 2, 3, 4), keepdim=True)
 
             with torch.amp.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.use_amp):
                 pred_b = self.model(
@@ -445,6 +454,7 @@ class HybridSingleTrackSolver:
                     enforce_volume=self.enforce_volume,
                     target_vol=target_vol_t,
                     freeze_cold_mask=freeze_t,
+                    vol_shift_mask=vol_mask_t,
                 )
             phi_next_w = torch.clamp(pred_b["phi_next"][0, 0].float(), 0.0, 1.0).cpu().numpy().astype(np.float32)
             H_mid_t = pred_b["H_norm_next"].float()

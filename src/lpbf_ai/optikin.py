@@ -348,6 +348,7 @@ class OptiKinTransolver3D(nn.Module):
         enforce_volume: bool = False,
         target_vol: torch.Tensor | None = None,
         freeze_cold_mask: torch.Tensor | None = None,
+        vol_shift_mask: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         B, _, wx, wy, wz = x.shape
 
@@ -387,8 +388,9 @@ class OptiKinTransolver3D(nn.Module):
         delta_sdf = sdf_next - sdf_in
 
         if enforce_volume and target_vol is not None:
+            v_mask = vol_shift_mask if vol_shift_mask is not None else mobile
             sdf_next = volume_conserving_shift_sdf(
-                sdf_next, target_vol, mobile,
+                sdf_next, target_vol, v_mask,
                 sharpness=self.sdf_sharpness, band_cells=self.sdf_band_cells,
             )
 
@@ -464,6 +466,7 @@ class StrangOptiKinTransolver3D(OptiKinTransolver3D):
         enforce_volume: bool = False,
         target_vol: torch.Tensor | None = None,
         freeze_cold_mask: torch.Tensor | None = None,
+        vol_shift_mask: torch.Tensor | None = None,
         strang_thermal: nn.Module | None = None,
         q_next_vol: torch.Tensor | None = None,
         dt_half_s: float = 0.0,
@@ -473,6 +476,7 @@ class StrangOptiKinTransolver3D(OptiKinTransolver3D):
             enforce_volume=enforce_volume,
             target_vol=target_vol,
             freeze_cold_mask=freeze_cold_mask,
+            vol_shift_mask=vol_shift_mask,
         )
         # Stage C: Exact GPU Thermal-Optics-Evap half-step on the NEW predicted geometry!
         if strang_thermal is not None and q_next_vol is not None and float(dt_half_s) > 0.0:
