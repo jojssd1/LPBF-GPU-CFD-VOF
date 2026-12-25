@@ -45,6 +45,7 @@ from .features import (
     window_bounds,
 )
 from .optikin import StrangOptiKinTransolver3D, compute_dilated_cold_mask_np
+from .dual_manifold import DualManifoldTransolver3D
 from .strang_physics import ExactThermalStrangStep
 
 
@@ -227,7 +228,10 @@ class HybridSingleTrackSolver:
         self.use_optics = bool(use_optics)
         self.enforce_volume = bool(enforce_volume)
         self.pc_midpoint = bool(pc_midpoint)
-        self.strang_split = bool(isinstance(model, StrangOptiKinTransolver3D) if strang_split is None else strang_split)
+        self.strang_split = bool(
+            isinstance(model, (StrangOptiKinTransolver3D, DualManifoldTransolver3D))
+            if strang_split is None else strang_split
+        )
         self.cold_dilate_cells = int(cold_dilate_cells)
         self.use_amp = bool(use_amp and self.device.type == "cuda" and torch.cuda.is_bf16_supported())
         self.enthalpy = EnthalpyConverterTorch(material, T_amb=T_amb, device=str(self.device))

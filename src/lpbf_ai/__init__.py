@@ -29,6 +29,7 @@ from .optikin import (
     helmholtz_velocity_3d,
 )
 from .strang_physics import ExactThermalStrangStep, interface_area_density_torch
+from .dual_manifold import DualManifoldTransolver3D, compute_surface_geometry_torch
 from .physics_losses import OSGeoTransolverLoss
 from .hybrid_rollout import HybridSingleTrackSolver
 
@@ -46,8 +47,10 @@ __all__ = [
     "UNet3DBaseline",
     "OptiKinTransolver3D",
     "StrangOptiKinTransolver3D",
+    "DualManifoldTransolver3D",
     "ExactThermalStrangStep",
     "interface_area_density_torch",
+    "compute_surface_geometry_torch",
     "compute_dilated_cold_mask_np",
     "compute_regime_priors_torch",
     "semi_lagrangian_advect_3d",

@@ -40,6 +40,7 @@ from lpbf_ai.features import (
 )
 from lpbf_ai.transolver3d import OSGeoTransolver3D, UNet3DBaseline
 from lpbf_ai.optikin import OptiKinTransolver3D, StrangOptiKinTransolver3D, compute_dilated_cold_mask_np
+from lpbf_ai.dual_manifold import DualManifoldTransolver3D
 from lpbf_ai.strang_physics import ExactThermalStrangStep
 from lpbf_ai.physics_losses import OSGeoTransolverLoss
 from lpbf_ai.hybrid_rollout import HybridSingleTrackSolver, compute_melt_and_keyhole_metrics
@@ -301,6 +302,14 @@ def build_model(args, spec: WindowSpec, half_y: bool = True) -> torch.nn.Module:
             in_ch=16, cond_in=6, base_ch=args.stem_ch,
             sdf_band_cells=spec.sdf_band_cells, sdf_sharpness=spec.sdf_sharpness,
         )
+    if args.ablation == "dual_manifold":
+        return DualManifoldTransolver3D(
+            in_ch=17, cond_in=6, local_ch=args.stem_ch,
+            dim=args.dim, depth=args.depth, heads=args.heads,
+            n_slices_s=max(8, args.n_slices // 2), n_slices_v=max(12, args.n_slices - args.n_slices // 2),
+            sdf_band_cells=spec.sdf_band_cells, sdf_sharpness=spec.sdf_sharpness,
+            half_y=half_y,
+        )
     if args.ablation == "strang_optikin":
         return StrangOptiKinTransolver3D(
             in_ch=17, cond_in=6, stem_ch=args.stem_ch,
@@ -416,7 +425,7 @@ def main() -> int:
     ap.add_argument("--out-dir", required=True, help="Output directory for checkpoints, metrics, and figures")
     ap.add_argument("--train-end-us", type=float, default=500.0,
                     help="Level-1 temporal split: train on t <= train_end_us, blind rollout on t > train_end_us")
-    ap.add_argument("--ablation", choices=("os_geotransolver", "optikin", "strang_optikin", "no_optics", "unet3d"), default="strang_optikin")
+    ap.add_argument("--ablation", choices=("os_geotransolver", "optikin", "strang_optikin", "dual_manifold", "no_optics", "unet3d"), default="dual_manifold")
     ap.add_argument("--pc-midpoint", action="store_true",
                     help="Enable Pillar-2 PC-OS Predictor-Corrector midpoint optics integration during blind rollout")
     # Window geometry (multiples of 4)
@@ -489,7 +498,7 @@ def main() -> int:
             M_mol=s_ref["M_mol"], evap_factor=s_ref["evap_factor"],
             half_y=half_y, device=str(device),
         )
-        if args.ablation == "strang_optikin" else None
+        if args.ablation in ("strang_optikin", "dual_manifold") else None
     )
     ds = SingleTrackWindowDataset(
         train_seqs, material, spec, use_optics=use_optics,

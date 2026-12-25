@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from lpbf_ops.coupled_step import TC4MaterialCard
 from lpbf_ops.raytrace_laser import RayTraceLaserParameters
 from lpbf_ai import (
+    DualManifoldTransolver3D,
     EnthalpyConverterTorch,
     ExactThermalStrangStep,
     HybridSingleTrackSolver,
@@ -29,6 +30,7 @@ from lpbf_ai import (
     build_condition_vector_np,
     build_window_features_np,
     compute_dilated_cold_mask_np,
+    compute_surface_geometry_torch,
     extract_moving_window_np,
     helmholtz_velocity_3d,
     phi_to_narrow_sdf,
@@ -264,6 +266,62 @@ def test_strang_thermal_stability_and_strang_optikin_backward():
     x17[:, 16:17] = (H1 - H0).detach()
     cond = torch.randn(1, 6)
     pred = model(x17, cond, strang_thermal=strang, q_next_vol=q, dt_half_s=0.25e-6)
+    loss = pred["sdf_next"].mean() + pred["H_norm_next"].mean() + pred["u_norm_next"].mean()
+    assert torch.isfinite(loss)
+    loss.backward()
+    grads = [p.grad.norm().item() for p in model.parameters() if p.grad is not None]
+    assert len(grads) > 0 and all(np.isfinite(g) for g in grads)
+
+
+def test_dual_manifold_surface_geometry_batch_invariance_and_backward():
+    """Breakthrough 2: verify exact normal/Marangoni geometry, exact padded batch invariance
+    under variable sparse token counts, and end-to-end Strang backward pass."""
+    # 1. Surface geometry check: flat z=6 interface with x-temperature gradient T = 0.5*x + 0.3*z
+    wx, wy, wz = 12, 8, 12
+    ix = torch.arange(wx, dtype=torch.float32).view(1, 1, wx, 1, 1).expand(1, 1, wx, wy, wz)
+    iz = torch.arange(wz, dtype=torch.float32).view(1, 1, 1, 1, wz).expand(1, 1, wx, wy, wz)
+    sdf = 6.0 - iz  # positive below z=6 (metal), negative above (gas) -> outward normal = (0, 0, +1)
+    T_norm = 0.5 * ix + 0.3 * iz
+    geo = compute_surface_geometry_torch(sdf, T_norm, half_y=True)
+    # Interior outward normal = (0, 0, +1), curvature = 0, tangential |grad_Gamma T| = |dT/dx| = 0.5 (ignores dT/dz=0.3!)
+    assert float((geo[:, 0:1, 2:-2, 1:-1, 2:-2]).abs().max().item()) < 1e-5
+    assert float((geo[:, 2:3, 2:-2, 1:-1, 2:-2] - 1.0).abs().max().item()) < 1e-5
+    assert float((geo[:, 3:4, 2:-2, 1:-1, 2:-2]).abs().max().item()) < 1e-5
+    assert float((geo[:, 4:5, 2:-2, 1:-1, 2:-2] - 0.5).abs().max().item()) < 1e-4
+
+    # 2. Exact batch invariance when sample 0 has FEWER active tokens than sample 1 (padding isolation)
+    torch.manual_seed(11)
+    model = DualManifoldTransolver3D(
+        in_ch=17, cond_in=6, local_ch=16, dim=32, depth=2, heads=4, n_slices_s=8, n_slices_v=12, half_y=True
+    )
+    # Give non-zero head weights so output actually depends on cross-manifold attention!
+    torch.nn.init.normal_(model.head_s.weight, std=0.05)
+    torch.nn.init.normal_(model.head_v.weight, std=0.05)
+    model.eval()
+
+    x2 = torch.randn(2, 17, wx, wy, wz)
+    x2[:, 0:1] = torch.sigmoid(x2[:, 1:2] * 3.0)
+    x2[:, 1:2] = x2[:, 1:2].clamp(-1.0, 1.0)
+    cond2 = torch.randn(2, 6)
+    fmask2 = torch.ones(2, 1, wx, wy, wz)
+    fmask2[0, :, 4:8, 0:3, 4:8] = 0.0   # sample 0: 48 active tokens
+    fmask2[1, :, 2:10, 0:6, 2:10] = 0.0 # sample 1: 384 active tokens (8x larger!)
+
+    with torch.no_grad():
+        out_batched = model(x2, cond2, freeze_cold_mask=fmask2)
+        out_solo = model(x2[0:1], cond2[0:1], freeze_cold_mask=fmask2[0:1])
+    assert torch.allclose(out_batched["sdf_next"][0:1], out_solo["sdf_next"], atol=1e-5)
+    assert torch.allclose(out_batched["H_norm_next"][0:1], out_solo["H_norm_next"], atol=1e-5)
+    assert torch.allclose(out_batched["u_norm_next"][0:1], out_solo["u_norm_next"], atol=1e-5)
+
+    # 3. End-to-end training backward with Strang Stage C
+    model.train()
+    mat = TC4MaterialCard(ROOT / "data" / "bayat2019_benchmark" / "bayat2019_tc4_table1_card.json")
+    strang = ExactThermalStrangStep(mat, dx=4.0e-6, half_y=True, device="cpu")
+    q = torch.zeros(2, 1, wx, wy, wz)
+    q[:, :, 5:7, 0:2, 5:7] = 1.0e15
+    pred = model(x2, cond2, freeze_cold_mask=fmask2, strang_thermal=strang, q_next_vol=q, dt_half_s=0.25e-6)
+    assert pred["n_volume_tokens"] < wx * wy * wz
     loss = pred["sdf_next"].mean() + pred["H_norm_next"].mean() + pred["u_norm_next"].mean()
     assert torch.isfinite(loss)
     loss.backward()
