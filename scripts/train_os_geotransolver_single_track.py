@@ -39,7 +39,8 @@ from lpbf_ai.features import (
     sdf_to_phi_torch,
 )
 from lpbf_ai.transolver3d import OSGeoTransolver3D, UNet3DBaseline
-from lpbf_ai.optikin import OptiKinTransolver3D, compute_dilated_cold_mask_np
+from lpbf_ai.optikin import OptiKinTransolver3D, StrangOptiKinTransolver3D, compute_dilated_cold_mask_np
+from lpbf_ai.strang_physics import ExactThermalStrangStep
 from lpbf_ai.physics_losses import OSGeoTransolverLoss
 from lpbf_ai.hybrid_rollout import HybridSingleTrackSolver, compute_melt_and_keyhole_metrics
 
@@ -104,6 +105,7 @@ class SingleTrackWindowDataset(Dataset):
         material: TC4MaterialCard,
         spec: WindowSpec,
         use_optics: bool = True,
+        strang_thermal: ExactThermalStrangStep | None = None,
         T_amb: float = 300.0,
         noise_std_sdf: float = 0.04,
         noise_std_H: float = 0.015,
@@ -112,6 +114,7 @@ class SingleTrackWindowDataset(Dataset):
         self.material = material
         self.spec = spec
         self.use_optics = bool(use_optics)
+        self.strang_thermal = strang_thermal
         self.T_amb = float(T_amb)
         self.noise_std_sdf = float(noise_std_sdf)
         self.noise_std_H = float(noise_std_H)
@@ -183,22 +186,47 @@ class SingleTrackWindowDataset(Dataset):
         q_w = extract_moving_window_np(q0, n_metal, bx, dx, self.spec)
         pw_w = extract_moving_window_np(pw0.astype(np.float32), n_metal, bx, dx, self.spec)
         sdf_w = phi_to_narrow_sdf(phi_w, band_cells=self.spec.sdf_band_cells)
+        q1_w = extract_moving_window_np(s1["q_laser"] if self.use_optics else np.zeros_like(s1["q_laser"]), n_metal, bx, dx, self.spec)
 
-        x = build_window_features_np(
-            phi_w=phi_w, sdf_w=sdf_w, T_w=T_w, u_w=u_w, q_laser_w=q_w,
-            powder_mask_w=pw_w, n_metal=n_metal, beam_x_m=bx, dx=dx,
-            r0_m=s0["r0_m"], speed_m_s=s0["speed_m_s"], dt_macro_s=dt_macro,
-            material=self.material, spec=self.spec,
-            T_boil=s0["T_boil"], L_vap=s0["L_vap"], M_mol=s0["M_mol"],
-            evap_factor=s0["evap_factor"], T_amb=self.T_amb,
-        )
+        if self.strang_thermal is not None:
+            # Strang Stage A (dT/2): precompute exact GPU thermal half-step
+            with torch.no_grad():
+                dev_s = next(self.strang_thermal.buffers()).device
+                phi_t = torch.from_numpy(phi_w[None, None]).to(dev_s)
+                T_t = torch.from_numpy(T_w[None, None]).to(dev_s)
+                H_in_t = self.strang_thermal.enthalpy.temp_to_H_norm(T_t)
+                q_t = torch.from_numpy(q_w[None, None]).to(dev_s)
+                H_half_t, T_half_t, _ = self.strang_thermal(phi_t, H_in_t, q_t, dt_s=0.5 * dt_macro)
+                T_in_feat = T_half_t[0, 0].cpu().numpy().astype(np.float32)
+                dH_half = (H_half_t - H_in_t)[0, 0].cpu().numpy().astype(np.float32)
+            x16 = build_window_features_np(
+                phi_w=phi_w, sdf_w=sdf_w, T_w=T_in_feat, u_w=u_w, q_laser_w=q_w,
+                powder_mask_w=pw_w, n_metal=n_metal, beam_x_m=bx, dx=dx,
+                r0_m=s0["r0_m"], speed_m_s=s0["speed_m_s"], dt_macro_s=dt_macro,
+                material=self.material, spec=self.spec,
+                T_boil=s0["T_boil"], L_vap=s0["L_vap"], M_mol=s0["M_mol"],
+                evap_factor=s0["evap_factor"], T_amb=self.T_amb,
+            )
+            x = np.concatenate([x16, dH_half[None]], axis=0)
+            T_for_mask = T_in_feat
+        else:
+            x = build_window_features_np(
+                phi_w=phi_w, sdf_w=sdf_w, T_w=T_w, u_w=u_w, q_laser_w=q_w,
+                powder_mask_w=pw_w, n_metal=n_metal, beam_x_m=bx, dx=dx,
+                r0_m=s0["r0_m"], speed_m_s=s0["speed_m_s"], dt_macro_s=dt_macro,
+                material=self.material, spec=self.spec,
+                T_boil=s0["T_boil"], L_vap=s0["L_vap"], M_mol=s0["M_mol"],
+                evap_factor=s0["evap_factor"], T_amb=self.T_amb,
+            )
+            T_for_mask = T_w
+
         cond = build_condition_vector_np(
             power_w=s0["power_w"], speed_m_s=s0["speed_m_s"], r0_m=s0["r0_m"],
             dt_macro_s=dt_macro, dx=dx, evap_factor=s0["evap_factor"], material=self.material,
         )
         sub_mask_w = x[4] > 0.5
         cold_mask = compute_dilated_cold_mask_np(
-            sub_mask_w, pw_w, T_w, q_w, float(self.material.T_sol), dilate_cells=4
+            sub_mask_w, pw_w, T_for_mask, q_w, float(self.material.T_sol), dilate_cells=4
         )[None]
 
         tgt1 = self._pack_target_on_window(s1, bx, n_metal, dx, s0["speed_m_s"])
@@ -206,6 +234,7 @@ class SingleTrackWindowDataset(Dataset):
             "x": x,
             "cond": cond,
             "freeze_mask": cold_mask,
+            "q_post_w": q1_w[None],
             "t1": tgt1,
             "dt1": dt_macro,
             "H_melt": self.H_melt,
@@ -233,6 +262,8 @@ class SingleTrackWindowDataset(Dataset):
             "x": torch.from_numpy(x),
             "cond": torch.from_numpy(s["cond"]),
             "freeze_mask": torch.from_numpy(s["freeze_mask"]),
+            "q_post_w": torch.from_numpy(s["q_post_w"]),
+            "dt1": torch.tensor(float(s["dt1"]), dtype=torch.float32),
             "t1_sdf": torch.from_numpy(s["t1"]["sdf_gt"]),
             "t1_phi": torch.from_numpy(s["t1"]["phi_gt"]),
             "t1_H": torch.from_numpy(s["t1"]["H_norm_gt"]),
@@ -269,6 +300,13 @@ def build_model(args, spec: WindowSpec, half_y: bool = True) -> torch.nn.Module:
         return UNet3DBaseline(
             in_ch=16, cond_in=6, base_ch=args.stem_ch,
             sdf_band_cells=spec.sdf_band_cells, sdf_sharpness=spec.sdf_sharpness,
+        )
+    if args.ablation == "strang_optikin":
+        return StrangOptiKinTransolver3D(
+            in_ch=17, cond_in=6, stem_ch=args.stem_ch,
+            dim=args.dim, depth=args.depth, heads=args.heads, n_slices=args.n_slices,
+            sdf_band_cells=spec.sdf_band_cells, sdf_sharpness=spec.sdf_sharpness,
+            half_y=half_y,
         )
     if args.ablation == "optikin":
         return OptiKinTransolver3D(
@@ -378,7 +416,7 @@ def main() -> int:
     ap.add_argument("--out-dir", required=True, help="Output directory for checkpoints, metrics, and figures")
     ap.add_argument("--train-end-us", type=float, default=500.0,
                     help="Level-1 temporal split: train on t <= train_end_us, blind rollout on t > train_end_us")
-    ap.add_argument("--ablation", choices=("os_geotransolver", "optikin", "no_optics", "unet3d"), default="optikin")
+    ap.add_argument("--ablation", choices=("os_geotransolver", "optikin", "strang_optikin", "no_optics", "unet3d"), default="strang_optikin")
     ap.add_argument("--pc-midpoint", action="store_true",
                     help="Enable Pillar-2 PC-OS Predictor-Corrector midpoint optics integration during blind rollout")
     # Window geometry (multiples of 4)
@@ -443,10 +481,22 @@ def main() -> int:
                 val_track_snaps = snaps
                 val_track_pw = pw_seq
 
-    ds = SingleTrackWindowDataset(train_seqs, material, spec, use_optics=use_optics, augment_noise=True)
+    s_ref = train_seqs[0][0][0]
+    half_y = s_ref["half_y"]
+    strang_thermal = (
+        ExactThermalStrangStep(
+            material, dx=s_ref["dx"], T_boil=s_ref["T_boil"], L_vap=s_ref["L_vap"],
+            M_mol=s_ref["M_mol"], evap_factor=s_ref["evap_factor"],
+            half_y=half_y, device=str(device),
+        )
+        if args.ablation == "strang_optikin" else None
+    )
+    ds = SingleTrackWindowDataset(
+        train_seqs, material, spec, use_optics=use_optics,
+        strang_thermal=strang_thermal, augment_noise=True,
+    )
     loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=False)
 
-    half_y = train_seqs[0][0][0]["half_y"]
     model = build_model(args, spec, half_y=half_y).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     criterion = OSGeoTransolverLoss(half_y=half_y).to(device)
@@ -485,7 +535,15 @@ def main() -> int:
 
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                pred1 = model(x, cond, enforce_volume=False, freeze_cold_mask=fmask)
+                if strang_thermal is not None:
+                    q_post = batch["q_post_w"].to(device, non_blocking=True)
+                    dt_half = 0.5 * float(batch["dt1"].mean().item())
+                    pred1 = model(
+                        x, cond, enforce_volume=False, freeze_cold_mask=fmask,
+                        strang_thermal=strang_thermal, q_next_vol=q_post, dt_half_s=dt_half,
+                    )
+                else:
+                    pred1 = model(x, cond, enforce_volume=False, freeze_cold_mask=fmask)
                 loss1, m1 = criterion(pred1, tgt1, freeze_cold_mask=fmask)
                 loss = loss1
 
@@ -495,7 +553,6 @@ def main() -> int:
                     x2[:, 0:1] = pred1["phi_next"]
                     x2[:, 1:2] = pred1["sdf_next"] / spec.sdf_band_cells
                     x2[:, 5:6] = batch["q1_ch"].to(device, non_blocking=True)
-                    x2[:, 9:10] = pred1["H_norm_next"]
                     x2[:, 10:13] = pred1["u_norm_next"]
                     cond2 = batch["cond2"].to(device, non_blocking=True)
                     tgt2 = {
@@ -505,7 +562,21 @@ def main() -> int:
                         "fl_gt": batch["t2_fl"].to(device, non_blocking=True),
                         "u_norm_gt": batch["t2_u"].to(device, non_blocking=True),
                     }
-                    pred2 = model(x2, cond2, enforce_volume=False, freeze_cold_mask=fmask)
+                    if strang_thermal is not None:
+                        q_post = batch["q_post_w"].to(device, non_blocking=True)
+                        dt_half = 0.5 * float(batch["dt1"].mean().item())
+                        H_h2, T_h2, fl_h2 = strang_thermal(pred1["phi_next"].detach(), pred1["H_norm_next"], q_post, dt_s=dt_half)
+                        x2[:, 2:3] = fl_h2
+                        x2[:, 8:9] = (T_h2 - 300.0) / max(float(material.T_liq) - 300.0, 1.0)
+                        x2[:, 9:10] = H_h2
+                        x2[:, 16:17] = H_h2 - pred1["H_norm_next"]
+                        pred2 = model(
+                            x2, cond2, enforce_volume=False, freeze_cold_mask=fmask,
+                            strang_thermal=strang_thermal, q_next_vol=q_post, dt_half_s=dt_half,
+                        )
+                    else:
+                        x2[:, 9:10] = pred1["H_norm_next"]
+                        pred2 = model(x2, cond2, enforce_volume=False, freeze_cold_mask=fmask)
                     loss2, m2 = criterion(pred2, tgt2, freeze_cold_mask=fmask)
                     loss = loss1 + args.pushforward_weight * loss2
                     m1["pf_step2"] = m2["total"]

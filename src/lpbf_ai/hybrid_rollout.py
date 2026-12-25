@@ -44,7 +44,8 @@ from .features import (
     scatter_moving_window_np,
     window_bounds,
 )
-from .optikin import compute_dilated_cold_mask_np
+from .optikin import StrangOptiKinTransolver3D, compute_dilated_cold_mask_np
+from .strang_physics import ExactThermalStrangStep
 
 
 def compute_melt_and_keyhole_metrics(
@@ -205,6 +206,7 @@ class HybridSingleTrackSolver:
         use_optics: bool = True,
         enforce_volume: bool = True,
         pc_midpoint: bool = False,
+        strang_split: bool | None = None,
         cold_dilate_cells: int = 4,
         use_amp: bool = True,
         device: str | None = None,
@@ -225,11 +227,22 @@ class HybridSingleTrackSolver:
         self.use_optics = bool(use_optics)
         self.enforce_volume = bool(enforce_volume)
         self.pc_midpoint = bool(pc_midpoint)
+        self.strang_split = bool(isinstance(model, StrangOptiKinTransolver3D) if strang_split is None else strang_split)
         self.cold_dilate_cells = int(cold_dilate_cells)
         self.use_amp = bool(use_amp and self.device.type == "cuda" and torch.cuda.is_bf16_supported())
         self.enthalpy = EnthalpyConverterTorch(material, T_amb=T_amb, device=str(self.device))
+        self.strang_thermal = (
+            ExactThermalStrangStep(
+                material, dx=self.dx, T_boil=self.T_boil, L_vap=self.L_vap,
+                M_mol=self.M_mol, evap_factor=self.evap_factor, T_amb=self.T_amb,
+                half_y=self.half_y, device=str(self.device),
+            )
+            if self.strang_split else None
+        )
 
         self._prev_eta: float | None = None
+        self._cached_q_laser: np.ndarray | None = None
+        self._cached_laser_info: dict | None = None
         self._wp_shape: tuple[int, int, int] | None = None
         self._wp_phi = None
         self._wp_fl = None
@@ -365,11 +378,16 @@ class HybridSingleTrackSolver:
         t0 = time.perf_counter()
         nx, ny, nz = phi.shape
 
-        # Stage 1: Exact multi-bounce PLIC ray tracing at step start
+        # Stage 1: Exact multi-bounce PLIC ray tracing at step start (reused from previous Stage C if Strang)
         if q_laser_override is not None:
             q_laser = np.asarray(q_laser_override, dtype=np.float32)
             laser_info = {"effective_absorptivity": float(q_laser.sum() * (self.dx ** 3) / max(power_w, 1e-12)),
                           "max_bounces_observed": -1, "backend": "override"}
+        elif self.strang_split and self._cached_q_laser is not None:
+            q_laser = self._cached_q_laser
+            laser_info = self._cached_laser_info or {"effective_absorptivity": 0.0, "max_bounces_observed": 0, "backend": "cached"}
+            self._cached_q_laser = None
+            self._cached_laser_info = None
         else:
             q_laser, laser_info = self.compute_exact_laser_source(phi, T, beam_x_m, beam_y_m, power_w)
         t_opt = time.perf_counter()
@@ -382,78 +400,152 @@ class HybridSingleTrackSolver:
         pw_w = extract_moving_window_np(unmelted_powder.astype(np.float32), self.n_metal, beam_x_m, self.dx, self.spec, pad_below=0.0, pad_above=0.0, pad_side=0.0)
         sdf_w = phi_to_narrow_sdf(phi_w, band_cells=self.spec.sdf_band_cells)
 
-        feats_np = build_window_features_np(
-            phi_w=phi_w, sdf_w=sdf_w, T_w=T_w, u_w=u_w, q_laser_w=q_w,
-            powder_mask_w=pw_w, n_metal=self.n_metal, beam_x_m=beam_x_m,
-            dx=self.dx, r0_m=float(self.laser_params.r0_m), speed_m_s=speed_m_s,
-            dt_macro_s=dt_macro_s, material=self.material, spec=self.spec,
-            T_boil=self.T_boil, L_vap=self.L_vap, M_mol=self.M_mol,
-            evap_factor=self.evap_factor, T_amb=self.T_amb,
-        )
-        cond_np = build_condition_vector_np(
-            power_w=power_w, speed_m_s=speed_m_s, r0_m=float(self.laser_params.r0_m),
-            dt_macro_s=dt_macro_s, dx=self.dx, evap_factor=self.evap_factor,
-            material=self.material,
-        )
+        if self.strang_split and self.strang_thermal is not None:
+            # --- Breakthrough 1: 2nd-Order Symmetric Strang Splitting (A -> B -> RayTrace -> C) ---
+            dt_half = 0.5 * float(dt_macro_s)
+            phi_w_t = torch.from_numpy(phi_w[None, None]).to(self.device)
+            T_w_t = torch.from_numpy(T_w[None, None]).to(self.device)
+            H_in_t = self.strang_thermal.enthalpy.temp_to_H_norm(T_w_t)
+            q_w_t = torch.from_numpy(q_w[None, None]).to(self.device)
 
-        # Dilated cold static mask (keeps cold substrate 4 cells ahead of keyhole unlocked!)
-        sub_mask_w = feats_np[4] > 0.5
-        cold_mask_w = compute_dilated_cold_mask_np(
-            sub_mask_w, pw_w, T_w, q_w, float(self.material.T_sol), dilate_cells=self.cold_dilate_cells
-        )
+            # Strang Stage A (dT/2): Exact GPU Thermal-Optics-Evap half-step
+            H_half_t, T_half_t, _ = self.strang_thermal(phi_w_t, H_in_t, q_w_t, dt_s=dt_half)
+            T_half_w = T_half_t[0, 0].cpu().numpy().astype(np.float32)
+            dH_half_w = (H_half_t - H_in_t)[0, 0].cpu().numpy().astype(np.float32)
 
-        # Pillar 2: Optional Predictor-Corrector Optics-Split Midpoint Integration (PC-OS)
-        eta_mid = float(laser_info.get("effective_absorptivity", 0.0))
-        q_eff_w = q_w
-        if self.pc_midpoint and self.use_optics and float(power_w) > 1e-6 and q_laser_override is None:
-            # 2a. Predictor step to estimate step-end / midpoint geometry & temperature
-            phi_p_w, T_p_w, _ = self._run_window_model(feats_np, cond_np, phi_w, cold_mask_w, speed_m_s)
-            phi_mid_w = 0.5 * (phi_w + phi_p_w)
-            T_mid_w = 0.5 * (T_w + T_p_w)
-            phi_mid = scatter_moving_window_np(phi, phi_mid_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
-            T_mid = scatter_moving_window_np(T, T_mid_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
-
-            # 2b. Exact GPU Warp PLIC ray tracing + exact HK evaporative thermostat at midpoint!
-            bx_mid = float(beam_x_m) + 0.5 * float(speed_m_s) * float(dt_macro_s)
-            q_mid, mid_info = self.compute_exact_laser_source(phi_mid, T_mid, bx_mid, beam_y_m, power_w)
-            eta_mid = float(mid_info.get("effective_absorptivity", eta_mid))
-            q_mid_w = extract_moving_window_np(q_mid, self.n_metal, beam_x_m, self.dx, self.spec)
-            q_eff_w = 0.5 * (q_w + q_mid_w)
-
-            # Update channels 5 (q_laser), 6 (P_recoil), 7 (q_evap) using Heun midpoint exact physics
-            H_amb = float(material_enthalpy_unclamped(self.material, np.array([self.T_amb]))[0])
-            H_liq = float(material_enthalpy_unclamped(self.material, np.array([self.material.T_liq]))[0])
-            H_melt = max(H_liq - H_amb, 1.0e6)
-            feats_corr = feats_np.copy()
-            feats_corr[5] = np.log1p(np.maximum(q_eff_w.astype(np.float64), 0.0) * float(dt_macro_s) / H_melt).astype(np.float32)
-
-            surf_mid = (phi_mid_w >= 0.05) & (T_mid_w >= float(self.material.T_liq))
-            p_rec_m = np.zeros_like(T_mid_w, dtype=np.float64)
-            q_ev_m = np.zeros_like(T_mid_w, dtype=np.float64)
-            if surf_mid.any():
-                T_s = T_mid_w[surf_mid].astype(np.float64)
-                p_rec_m[surf_mid] = recoil_pressure(T_s, T_boil=self.T_boil, L_vap=self.L_vap, M=self.M_mol)
-                q_ev_m[surf_mid] = evaporative_heat_flux(T_s, beta=self.evap_factor, T_boil=self.T_boil, L_vap=self.L_vap, M=self.M_mol)
-            p_cap_ref = 1.5 / max(float(self.laser_params.r0_m), 1e-6)
-            feats_corr[6] = 0.5 * (feats_np[6] + np.log1p(np.maximum(p_rec_m, 0.0) / p_cap_ref).astype(np.float32))
-            feats_corr[7] = 0.5 * (feats_np[7] + np.log1p(np.maximum(q_ev_m, 0.0) * float(dt_macro_s) / (self.dx * H_melt)).astype(np.float32))
-            # Refresh dilated cold mask to include newly irradiated midpoint cells
-            cold_mask_w = compute_dilated_cold_mask_np(
-                sub_mask_w, pw_w, T_w, q_eff_w, float(self.material.T_sol), dilate_cells=self.cold_dilate_cells
+            feats16 = build_window_features_np(
+                phi_w=phi_w, sdf_w=sdf_w, T_w=T_half_w, u_w=u_w, q_laser_w=q_w,
+                powder_mask_w=pw_w, n_metal=self.n_metal, beam_x_m=beam_x_m,
+                dx=self.dx, r0_m=float(self.laser_params.r0_m), speed_m_s=speed_m_s,
+                dt_macro_s=dt_macro_s, material=self.material, spec=self.spec,
+                T_boil=self.T_boil, L_vap=self.L_vap, M_mol=self.M_mol,
+                evap_factor=self.evap_factor, T_amb=self.T_amb,
             )
-            phi_next_w, T_next_w, u_next_w = self._run_window_model(feats_corr, cond_np, phi_w, cold_mask_w, speed_m_s)
+            feats_np = np.concatenate([feats16, dH_half_w[None]], axis=0)
+            cond_np = build_condition_vector_np(
+                power_w=power_w, speed_m_s=speed_m_s, r0_m=float(self.laser_params.r0_m),
+                dt_macro_s=dt_macro_s, dx=self.dx, evap_factor=self.evap_factor,
+                material=self.material,
+            )
+            sub_mask_w = feats16[4] > 0.5
+            cold_mask_w = compute_dilated_cold_mask_np(
+                sub_mask_w, pw_w, T_half_w, q_w, float(self.material.T_sol), dilate_cells=self.cold_dilate_cells
+            )
+
+            # Strang Stage B (dT): OptiKin Neural Hydrodynamics & Interface Advection
+            x_t = torch.from_numpy(feats_np[None]).to(self.device)
+            cond_t = torch.from_numpy(cond_np[None]).to(self.device)
+            freeze_t = torch.from_numpy(cold_mask_w[None, None]).to(self.device)
+            mobile_t = 1.0 - freeze_t
+            target_vol_t = (phi_w_t * mobile_t).sum(dim=(1, 2, 3, 4), keepdim=True)
+
+            with torch.amp.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.use_amp):
+                pred_b = self.model(
+                    x_t, cond_t,
+                    enforce_volume=self.enforce_volume,
+                    target_vol=target_vol_t,
+                    freeze_cold_mask=freeze_t,
+                )
+            phi_next_w = torch.clamp(pred_b["phi_next"][0, 0].float(), 0.0, 1.0).cpu().numpy().astype(np.float32)
+            H_mid_t = pred_b["H_norm_next"].float()
+            T_mid_w = torch.clamp(self.strang_thermal.enthalpy.H_norm_to_temp(H_mid_t[0, 0]), self.T_amb, 7500.0).cpu().numpy().astype(np.float32)
+
+            # Scatter new geometry and run exact GPU Warp PLIC ray tracing ONCE on phi^{n+1}
+            # (reused for BOTH Stage C of step n AND Stage A of step n+1 -> 1 raytrace/step total!)
+            phi_next = scatter_moving_window_np(phi, phi_next_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
+            phi_next[:, :, :2] = phi[:, :, :2]
+            T_mid_full = scatter_moving_window_np(T, T_mid_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
+            bx_next = float(beam_x_m) + float(speed_m_s) * float(dt_macro_s)
+            q_next_full, next_laser_info = self.compute_exact_laser_source(phi_next, T_mid_full, bx_next, beam_y_m, power_w)
+            self._cached_q_laser = q_next_full
+            self._cached_laser_info = next_laser_info
+            q_next_w = extract_moving_window_np(q_next_full, self.n_metal, beam_x_m, self.dx, self.spec)
+
+            # Strang Stage C (dT/2): Exact GPU Thermal-Optics-Evap half-step on NEW geometry phi^{n+1}!
+            phi_next_t = torch.from_numpy(phi_next_w[None, None]).to(self.device)
+            q_next_w_t = torch.from_numpy(q_next_w[None, None]).to(self.device)
+            _, T_final_t, _ = self.strang_thermal(phi_next_t, H_mid_t, q_next_w_t, dt_s=dt_half)
+            T_next_w = torch.clamp(T_final_t[0, 0], self.T_amb, 7500.0).cpu().numpy().astype(np.float32)
+            T_next_w = np.where(phi_next_w < 0.02, float(self.T_amb), T_next_w).astype(np.float32)
+
+            v_ref = max(abs(float(speed_m_s)), 0.5)
+            u_next_w = (pred_b["u_norm_next"][0].float().cpu().numpy() * v_ref).astype(np.float32)
+            u_next_w = np.where(phi_next_w[None] < 0.02, 0.0, u_next_w).astype(np.float32)
+            T_next = scatter_moving_window_np(T, T_next_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
+            u_next = scatter_moving_window_np(u, u_next_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
+            u_next[:, :, :, :2] = 0.0
+            q_eff_w = 0.5 * (q_w + q_next_w)
+            eta_mid = float(next_laser_info.get("effective_absorptivity", 0.0))
+            unmelted_next = unmelted_powder & (T_next < float(self.material.T_sol)) & (phi_next > 0.05)
+            t_ai = time.perf_counter()
         else:
-            phi_next_w, T_next_w, u_next_w = self._run_window_model(feats_np, cond_np, phi_w, cold_mask_w, speed_m_s)
+            feats_np = build_window_features_np(
+                phi_w=phi_w, sdf_w=sdf_w, T_w=T_w, u_w=u_w, q_laser_w=q_w,
+                powder_mask_w=pw_w, n_metal=self.n_metal, beam_x_m=beam_x_m,
+                dx=self.dx, r0_m=float(self.laser_params.r0_m), speed_m_s=speed_m_s,
+                dt_macro_s=dt_macro_s, material=self.material, spec=self.spec,
+                T_boil=self.T_boil, L_vap=self.L_vap, M_mol=self.M_mol,
+                evap_factor=self.evap_factor, T_amb=self.T_amb,
+            )
+            cond_np = build_condition_vector_np(
+                power_w=power_w, speed_m_s=speed_m_s, r0_m=float(self.laser_params.r0_m),
+                dt_macro_s=dt_macro_s, dx=self.dx, evap_factor=self.evap_factor,
+                material=self.material,
+            )
 
-        phi_next = scatter_moving_window_np(phi, phi_next_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
-        T_next = scatter_moving_window_np(T, T_next_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
-        u_next = scatter_moving_window_np(u, u_next_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
+            # Dilated cold static mask (keeps cold substrate 4 cells ahead of keyhole unlocked!)
+            sub_mask_w = feats_np[4] > 0.5
+            cold_mask_w = compute_dilated_cold_mask_np(
+                sub_mask_w, pw_w, T_w, q_w, float(self.material.T_sol), dilate_cells=self.cold_dilate_cells
+            )
 
-        # Pin bottom 2 substrate layers identically to CFD Gate 2
-        phi_next[:, :, :2] = phi[:, :, :2]
-        u_next[:, :, :, :2] = 0.0
-        unmelted_next = unmelted_powder & (T_next < float(self.material.T_sol)) & (phi_next > 0.05)
-        t_ai = time.perf_counter()
+            # Pillar 2: Optional Predictor-Corrector Optics-Split Midpoint Integration (PC-OS)
+            eta_mid = float(laser_info.get("effective_absorptivity", 0.0))
+            q_eff_w = q_w
+            if self.pc_midpoint and self.use_optics and float(power_w) > 1e-6 and q_laser_override is None:
+                phi_p_w, T_p_w, _ = self._run_window_model(feats_np, cond_np, phi_w, cold_mask_w, speed_m_s)
+                phi_mid_w = 0.5 * (phi_w + phi_p_w)
+                T_mid_w = 0.5 * (T_w + T_p_w)
+                phi_mid = scatter_moving_window_np(phi, phi_mid_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
+                T_mid = scatter_moving_window_np(T, T_mid_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
+
+                bx_mid = float(beam_x_m) + 0.5 * float(speed_m_s) * float(dt_macro_s)
+                q_mid, mid_info = self.compute_exact_laser_source(phi_mid, T_mid, bx_mid, beam_y_m, power_w)
+                eta_mid = float(mid_info.get("effective_absorptivity", eta_mid))
+                q_mid_w = extract_moving_window_np(q_mid, self.n_metal, beam_x_m, self.dx, self.spec)
+                q_eff_w = 0.5 * (q_w + q_mid_w)
+
+                H_amb = float(material_enthalpy_unclamped(self.material, np.array([self.T_amb]))[0])
+                H_liq = float(material_enthalpy_unclamped(self.material, np.array([self.material.T_liq]))[0])
+                H_melt = max(H_liq - H_amb, 1.0e6)
+                feats_corr = feats_np.copy()
+                feats_corr[5] = np.log1p(np.maximum(q_eff_w.astype(np.float64), 0.0) * float(dt_macro_s) / H_melt).astype(np.float32)
+
+                surf_mid = (phi_mid_w >= 0.05) & (T_mid_w >= float(self.material.T_liq))
+                p_rec_m = np.zeros_like(T_mid_w, dtype=np.float64)
+                q_ev_m = np.zeros_like(T_mid_w, dtype=np.float64)
+                if surf_mid.any():
+                    T_s = T_mid_w[surf_mid].astype(np.float64)
+                    p_rec_m[surf_mid] = recoil_pressure(T_s, T_boil=self.T_boil, L_vap=self.L_vap, M=self.M_mol)
+                    q_ev_m[surf_mid] = evaporative_heat_flux(T_s, beta=self.evap_factor, T_boil=self.T_boil, L_vap=self.L_vap, M=self.M_mol)
+                p_cap_ref = 1.5 / max(float(self.laser_params.r0_m), 1e-6)
+                feats_corr[6] = 0.5 * (feats_np[6] + np.log1p(np.maximum(p_rec_m, 0.0) / p_cap_ref).astype(np.float32))
+                feats_corr[7] = 0.5 * (feats_np[7] + np.log1p(np.maximum(q_ev_m, 0.0) * float(dt_macro_s) / (self.dx * H_melt)).astype(np.float32))
+                cold_mask_w = compute_dilated_cold_mask_np(
+                    sub_mask_w, pw_w, T_w, q_eff_w, float(self.material.T_sol), dilate_cells=self.cold_dilate_cells
+                )
+                phi_next_w, T_next_w, u_next_w = self._run_window_model(feats_corr, cond_np, phi_w, cold_mask_w, speed_m_s)
+            else:
+                phi_next_w, T_next_w, u_next_w = self._run_window_model(feats_np, cond_np, phi_w, cold_mask_w, speed_m_s)
+
+            phi_next = scatter_moving_window_np(phi, phi_next_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
+            T_next = scatter_moving_window_np(T, T_next_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
+            u_next = scatter_moving_window_np(u, u_next_w, self.n_metal, beam_x_m, self.dx, self.spec, margin_x_back=2)
+
+            phi_next[:, :, :2] = phi[:, :, :2]
+            u_next[:, :, :, :2] = 0.0
+            unmelted_next = unmelted_powder & (T_next < float(self.material.T_sol)) & (phi_next > 0.05)
+            t_ai = time.perf_counter()
 
         # Stage 3: GPU PyTorch far-field 3D thermal conduction outside the active window (< 1 ms!)
         ix0, iy0, iz0 = window_bounds((nx, ny, nz), self.n_metal, beam_x_m, self.dx, self.spec)
@@ -513,6 +605,8 @@ class HybridSingleTrackSolver:
     ) -> dict:
         """Pure autoregressive blind rollout across a sequence of macro-steps."""
         self._prev_eta = None
+        self._cached_q_laser = None
+        self._cached_laser_info = None
         phi = np.asarray(phi0, dtype=np.float32).copy()
         T = np.asarray(T0, dtype=np.float32).copy()
         u = np.asarray(u0, dtype=np.float32).copy()

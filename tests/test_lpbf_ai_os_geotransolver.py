@@ -18,10 +18,12 @@ from lpbf_ops.coupled_step import TC4MaterialCard
 from lpbf_ops.raytrace_laser import RayTraceLaserParameters
 from lpbf_ai import (
     EnthalpyConverterTorch,
+    ExactThermalStrangStep,
     HybridSingleTrackSolver,
     OSGeoTransolver3D,
     OSGeoTransolverLoss,
     OptiKinTransolver3D,
+    StrangOptiKinTransolver3D,
     UNet3DBaseline,
     WindowSpec,
     build_condition_vector_np,
@@ -232,6 +234,41 @@ def test_dilated_cold_mask_unlocks_keyhole_tip():
     assert cold[12, 0, 13] == 0.0
     # Far substrate corner must stay FROZEN (cold == 1)
     assert cold[0, 11, 0] == 1.0
+
+
+def test_strang_thermal_stability_and_strang_optikin_backward():
+    """Breakthrough 1: ExactThermalStrangStep stays unconditionally stable under intense boiling
+    and StrangOptiKinTransolver3D trains end-to-end through Stage C."""
+    mat = TC4MaterialCard(ROOT / "data" / "bayat2019_benchmark" / "bayat2019_tc4_table1_card.json")
+    strang = ExactThermalStrangStep(mat, dx=4.0e-6, half_y=True, device="cpu")
+
+    phi = torch.zeros(1, 1, 12, 8, 12)
+    phi[:, :, :, :, :6] = 1.0
+    T0 = torch.full((1, 1, 12, 8, 12), 300.0)
+    H0 = strang.enthalpy.temp_to_H_norm(T0)
+    q = torch.zeros(1, 1, 12, 8, 12)
+    q[:, :, 5:7, 0:2, 5] = 3.0e16  # extreme laser intensity (~keyhole boiling)
+    H1, T1, fl1 = strang(phi, H0, q, dt_s=0.5e-6)
+    assert torch.isfinite(H1).all() and torch.isfinite(T1).all()
+    # Must heat strongly into boiling regime while HK thermostat prevents unphysical blowup (>6500 K)
+    assert 2000.0 < float(T1.max().item()) < 6500.0
+    # Pure void above metal must stay cleanly at ambient
+    assert float(T1[:, :, :, :, 7:].max().item()) < 305.0
+
+    # End-to-end Stage B + Stage C differentiability check
+    model = StrangOptiKinTransolver3D(in_ch=17, cond_in=6, stem_ch=16, dim=32, depth=2, heads=4, n_slices=16)
+    x17 = torch.randn(1, 17, 12, 8, 12)
+    x17[:, 0:1] = phi
+    x17[:, 1:2] = (2.0 * phi - 1.0)
+    x17[:, 9:10] = H1.detach()
+    x17[:, 16:17] = (H1 - H0).detach()
+    cond = torch.randn(1, 6)
+    pred = model(x17, cond, strang_thermal=strang, q_next_vol=q, dt_half_s=0.25e-6)
+    loss = pred["sdf_next"].mean() + pred["H_norm_next"].mean() + pred["u_norm_next"].mean()
+    assert torch.isfinite(loss)
+    loss.backward()
+    grads = [p.grad.norm().item() for p in model.parameters() if p.grad is not None]
+    assert len(grads) > 0 and all(np.isfinite(g) for g in grads)
 
 
 def test_end_to_end_cfd_snapshots_train_and_hybrid_rollout(tmp_path: Path):

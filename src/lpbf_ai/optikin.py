@@ -418,3 +418,68 @@ class OptiKinTransolver3D(nn.Module):
             "u_adv_cells": u_adv_cells,
             "u_sol_delta": u_sol_delta,
         }
+
+
+class StrangOptiKinTransolver3D(OptiKinTransolver3D):
+    """Breakthrough 1: Physics-First Symmetric Strang-Split OptiKin-Transolver (v1.5).
+
+    Architecture dataflow per macro-step dT:
+      - Stage A (Exact GPU Thermal-Optics-Evap, dT/2): computed before `forward()` (or via
+        `strang_thermal`) yielding sharp physical (H_half, T_half, fl_half) and exact
+        Anisimov/HK forcing at T_half. Input `x` has 17 channels: 16 canonical channels
+        evaluated at (phi^n, T_half, H_half) + channel 16 = (H_half - H^n).
+      - Stage B (OptiKin Neural Hydrodynamics & Interface Advection, dT):
+        5-Regime Physics-Partitioned Slicing + Semi-Lagrangian Kin-SDF (`sdf_next`) +
+        co-advected enthalpy `H_mid = A_SL(H_half; u_adv) + dH_corr` + exact Curl-Helmholtz `u_next`.
+      - Stage C (Exact GPU Thermal-Optics-Evap, dT/2 on NEW geometry `phi_next` & `q_next`):
+        re-sharpens the 1-cell boiling thermal skin onto the newly advected keyhole wall
+        and conducts exact heat into the substrate below.
+    """
+
+    def __init__(
+        self,
+        in_ch: int = 17,
+        cond_in: int = 6,
+        stem_ch: int = 32,
+        dim: int = 128,
+        depth: int = 6,
+        heads: int = 4,
+        n_slices: int = 64,
+        sdf_band_cells: float = 4.0,
+        sdf_sharpness: float = 3.0,
+        max_adv_cells: float = 4.5,
+        half_y: bool = True,
+    ):
+        super().__init__(
+            in_ch=in_ch, cond_in=cond_in, stem_ch=stem_ch, dim=dim,
+            depth=depth, heads=heads, n_slices=n_slices,
+            sdf_band_cells=sdf_band_cells, sdf_sharpness=sdf_sharpness,
+            max_adv_cells=max_adv_cells, half_y=half_y,
+        )
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        cond: torch.Tensor,
+        enforce_volume: bool = False,
+        target_vol: torch.Tensor | None = None,
+        freeze_cold_mask: torch.Tensor | None = None,
+        strang_thermal: nn.Module | None = None,
+        q_next_vol: torch.Tensor | None = None,
+        dt_half_s: float = 0.0,
+    ) -> dict[str, torch.Tensor]:
+        out = super().forward(
+            x, cond,
+            enforce_volume=enforce_volume,
+            target_vol=target_vol,
+            freeze_cold_mask=freeze_cold_mask,
+        )
+        # Stage C: Exact GPU Thermal-Optics-Evap half-step on the NEW predicted geometry!
+        if strang_thermal is not None and q_next_vol is not None and float(dt_half_s) > 0.0:
+            H_mid = out["H_norm_next"]
+            phi_for_c = out["phi_next"].detach()
+            H_final, _, _ = strang_thermal(phi_for_c, H_mid, q_next_vol, dt_s=float(dt_half_s))
+            out["H_mid"] = H_mid
+            out["H_norm_next"] = H_final
+            out["delta_H"] = H_final - (x[:, 9:10] - x[:, 16:17])
+        return out
