@@ -1007,6 +1007,9 @@ class UnifiedNeuralPISOEngine:
         use_active_zone: bool = False,
         active_zone_pad_x: int = 12,
         far_field_stride: int = 8,
+        large_dt_stabilize: bool = False,
+        capillary_theta_large_dt: float = 0.60,
+        max_vof_sub: int = 16,
     ):
         self.model = model.eval()
         self.shape = tuple(int(v) for v in shape)
@@ -1034,6 +1037,11 @@ class UnifiedNeuralPISOEngine:
         self.use_active_zone = bool(use_active_zone)
         self.active_zone_pad_x = max(6, int(active_zone_pad_x))
         self.far_field_stride = max(1, int(far_field_stride))
+        self.large_dt_stabilize = bool(large_dt_stabilize)
+        self.capillary_theta_large_dt = float(capillary_theta_large_dt)
+        self.max_vof_sub = max(16, int(max_vof_sub))
+        if self.large_dt_stabilize and self.max_vof_sub < 32:
+            self.max_vof_sub = 32
         self._dt_ff_accum: float = 0.0
         self._az_fracs: list[float] = []
 
@@ -1101,6 +1109,7 @@ class UnifiedNeuralPISOEngine:
         self._mass_f32 = wp.zeros(nc, dtype=wp.float32, device=_DEV)
         self._budget_max = wp.zeros(1, dtype=wp.float32, device=_DEV)
         self._area_f64 = wp.zeros(nc, dtype=wp.float64, device=_DEV)
+        self._T_mid_f64 = wp.zeros(nc, dtype=wp.float64, device=_DEV)
         self._idx_axes_long: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
 
     @classmethod
@@ -1375,8 +1384,62 @@ class UnifiedNeuralPISOEngine:
             has_extra = 1
 
         if cfg.enable_recoil and cfg.recoil_factor > 0.0:
+            T_recoil_w = st.T
+            if self.large_dt_stabilize and float(dt) > 80.0e-9:
+                # Mechanism C1 (v6.0): Strang Midpoint Thermal-Recoil Predictor (dt/2 conduction + HK evap)
+                # Eliminates frozen-T^n recoil impulse overshoot at large dt (200-400 ns)!
+                dt_half = 0.5 * float(dt)
+                alpha_max_m = max(ft.k_clamp / max(ft.Cm_ref, 1.0), ft.k_gas / max(ft.Cg, 1.0))
+                n_sub_m = max(1, int(math.ceil(alpha_max_m * dt_half * (3.0 / (dx * dx)) / 0.24)))
+                dt_cm = dt_half / float(n_sub_m)
+                inv_h2_m = float(1.0 / (dx * dx))
+                wp.launch(
+                    _f32_init_E_k_exact_kernel, dim=nc,
+                    inputs=[
+                        T_w, phi_w, ft._H_grid_w,
+                        wp.float32(ft._T0), wp.float32(ft._inv_dT), int(self.material._H_grid.size),
+                        ft._k_T_w, ft._k_w, int(self.material.k_nodes.size),
+                        wp.float32(ft.k_clamp), wp.float32(ft.Cg), wp.float32(ft.k_gas),
+                        ft._E_a, ft._k_c, ft._T_a, nc,
+                    ],
+                    device=_DEV,
+                )
+                for _ in range(n_sub_m):
+                    wp.launch(
+                        _f32_conduction_substep_exact_kernel, dim=nc,
+                        inputs=[
+                            ft._T_a, ft._k_c, ft._q_f32, ft._E_a,
+                            wp.float32(dt_cm), wp.float32(inv_h2_m), wp.float32(ft.T_amb),
+                            nx, ny, nz,
+                        ],
+                        device=_DEV,
+                    )
+                    wp.launch(
+                        _f32_E_to_T_exact_kernel, dim=nc,
+                        inputs=[
+                            ft._E_a, phi_w, ft._H_grid_w, ft._T_grid_w,
+                            wp.float32(ft.Cg), ft._T_a, nc, int(self.material._H_grid.size),
+                        ],
+                        device=_DEV,
+                    )
+                wp.launch(
+                    _f32_void_evap_implicit_kernel, dim=nc,
+                    inputs=[
+                        phi_w, ft._area, ft._T_a, ft._E_a, ft._evap_w,
+                        wp.float32(_EVAP_T_MIN), int(_EVAP_N_TAB),
+                        ft._H_grid_w, ft._T_grid_w,
+                        wp.float32(ft._T0), wp.float32(ft._inv_dT), int(self.material._H_grid.size),
+                        wp.float32(ft.Cg), wp.float32(self.material.T_liq), wp.float32(dt_half),
+                        wp.float32(ft.eps_rad), wp.float32(ft.h_conv), wp.float32(ft.T_surr),
+                        nc,
+                    ],
+                    device=_DEV,
+                )
+                wp.launch(_f32_cast_to_f64_kernel, dim=nc, inputs=[ft._T_a, self._T_mid_f64, nc], device=_DEV)
+                T_recoil_w = self._T_mid_f64
+
             recoil_gfm_device(
-                st.T, st.phi, st.fl, st.mc["prec_c"], nc,
+                T_recoil_w, st.phi, st.fl, st.mc["prec_c"], nc,
                 factor=cfg.recoil_factor, mode="void", void_thr=void_thr,
                 T_boil=cfg.T_boil_K, L_vap=cfg.L_vap_J_per_kg, M=cfg.M_mol_kg_per_mol,
             )
@@ -1445,7 +1508,14 @@ class UnifiedNeuralPISOEngine:
         has_cap = 0
         if cfg.sigma > 0.0 and cfg.capillary_theta > 0.0:
             has_cap = 1
-            hysing_mu_cap_device(st.mesh, st.phi, st.mc["mu_cap_c"], cfg.capillary_theta, dt, cfg.sigma)
+            theta_eff = float(cfg.capillary_theta)
+            if self.large_dt_stabilize:
+                # Mechanism C2 (v6.0): Smoothly ramp Hysing implicit capillary damping above 0.50
+                # as dt approaches/exceeds Brackbill capillary wave limit!
+                dt_cap = math.sqrt(float(cfg.rho_liquid) * (dx ** 3) / (2.0 * math.pi * float(cfg.sigma)))
+                ratio = max(0.0, min(1.0, (float(dt) / max(dt_cap, 1e-12) - 0.45) / 0.55))
+                theta_eff = theta_eff + ratio * max(0.0, self.capillary_theta_large_dt - theta_eff)
+            hysing_mu_cap_device(st.mesh, st.phi, st.mc["mu_cap_c"], theta_eff, dt, cfg.sigma)
         if st.void_bubble_cond is not None:
             self._bubble_dt_accum += float(dt)
             if step_idx % self.bubble_cond_stride == 0:
@@ -1582,7 +1652,7 @@ class UnifiedNeuralPISOEngine:
             device=_DEV,
         )
         max_swept = float(wp.to_torch(self._budget_max).item())
-        n_vof_sub = min(16, max(1, int(math.ceil(max(2.0 * max_swept, max_swept / 0.25)))))
+        n_vof_sub = min(self.max_vof_sub, max(1, int(math.ceil(max(2.0 * max_swept, max_swept / 0.25)))))
         dt_vof = float(dt) / float(n_vof_sub)
 
         wp.copy(phi_prev_s, phi_s, count=nc_s)
