@@ -40,6 +40,12 @@ from lpbf_ai.long_horizon_distill import (
     distill_hard_operators_self_supervised,
     sample_long_horizon_synthetic_rhs,
 )
+from lpbf_ai.fused_stencil_warp import (
+    apply7_fused_warp,
+    can_use_fused_warp_stencil,
+    jacobi_step_fused_warp,
+    residual_fused_warp,
+)
 from lpbf_ai.unified_neural_piso import (
     _solve_congruence_graph_body,
     assemble_viscous_brinkman_batch_gpu,
@@ -463,3 +469,45 @@ def test_long_horizon_pore_and_spatter_telemetry():
     assert tele["spatter_droplet_count"] == 1, f"Expected 1 spatter droplet, got {tele['spatter_droplet_count']}"
     assert abs(tele["spatter_vol_um3"] - 4.0 * (dx_um ** 3)) < 1e-3
     assert abs(tele["eta_eff"] - 0.81) < 1e-6
+
+
+def test_fused_warp_stencils_and_separable_v5_exact_parity():
+    """Verify 10x fused Warp 7-pt stencils match PyTorch to <1e-5 and separable v5.2 stays strictly linear."""
+    torch.manual_seed(61)
+    cx, cy, cz, diag, act = _make_synthetic_gfm_system(B=2, Nx=20, Ny=14, Nz=20)
+    p = torch.randn_like(act) * act
+    r = torch.randn_like(act) * act
+
+    if torch.cuda.is_available():
+        dev = torch.device("cuda")
+        p_g, r_g, cx_g, cy_g, cz_g, d_g, a_g = [t.to(dev) for t in (p, r, cx, cy, cz, diag, act)]
+        with torch.no_grad():
+            assert can_use_fused_warp_stencil(p_g)
+            ap_ref = apply_gfm_poisson_3d(p_g, cx_g, cy_g, cz_g, d_g, a_g)
+            ap_wp = apply7_fused_warp(p_g, cx_g, cy_g, cz_g, d_g, a_g)
+            assert float((ap_wp - ap_ref).norm() / ap_ref.norm().clamp_min(1e-12)) < 1e-5
+
+            res_ref = (r_g - ap_ref) * a_g
+            res_wp = residual_fused_warp(r_g, p_g, cx_g, cy_g, cz_g, d_g, a_g)
+            assert float((res_wp - res_ref).norm() / res_ref.norm().clamp_min(1e-12)) < 1e-5
+
+            w_t = torch.tensor(0.67, device=dev, dtype=torch.float32)
+            j_ref = (p_g + w_t * res_ref / d_g.clamp_min(1e-12)) * a_g
+            j_wp_s = jacobi_step_fused_warp(p_g, r_g, cx_g, cy_g, cz_g, d_g, a_g, 0.67)
+            j_wp_t = jacobi_step_fused_warp(p_g, r_g, cx_g, cy_g, cz_g, d_g, a_g, w_t)
+            assert float((j_wp_s - j_ref).norm() / j_ref.norm().clamp_min(1e-12)) < 1e-5
+            assert float((j_wp_t - j_ref).norm() / j_ref.norm().clamp_min(1e-12)) < 1e-5
+
+    # Verify separable=True OpCondLinearMGv5 preserves exact zero fixed point & superposition linearity!
+    model_sep = OpCondLinearMGv5(c0=8, c1=12, c2=16, c3=24, n_smooth=1, n_coarse_iters=6, separable=True).eval()
+    with torch.no_grad():
+        ctx = model_sep.encode_operator(cx[:1], cy[:1], cz[:1], diag[:1], act[:1])
+        z0 = model_sep.apply_precond(torch.zeros_like(act[:1]), ctx, cx[:1], cy[:1], cz[:1], diag[:1], act[:1])
+        assert float(z0.abs().max()) == 0.0
+        r1 = r[:1]
+        r2 = p[:1]
+        z1 = model_sep.apply_precond(r1, ctx, cx[:1], cy[:1], cz[:1], diag[:1], act[:1])
+        z2 = model_sep.apply_precond(r2, ctx, cx[:1], cy[:1], cz[:1], diag[:1], act[:1])
+        z12 = model_sep.apply_precond(2.5 * r1 - 1.7 * r2, ctx, cx[:1], cy[:1], cz[:1], diag[:1], act[:1])
+        rel_lin = float((z12 - (2.5 * z1 - 1.7 * z2)).norm() / (z12.norm() + 1e-12))
+        assert rel_lin < 1e-5, f"Separable OpCondLinearMGv5 broke linearity: {rel_lin:.3e}"

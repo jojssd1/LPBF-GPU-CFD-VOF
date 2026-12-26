@@ -994,6 +994,8 @@ class UnifiedNeuralPISOEngine:
         k_main: int = 3,
         k_remap: int = 2,
         ray_stride: int = 1,
+        bubble_cond_stride: int = 1,
+        bucket_mult: int = 8,
         amp_dtype: torch.dtype | None = None,
         use_cuda_graph: bool = True,
         audit_residual: bool = False,
@@ -1019,6 +1021,10 @@ class UnifiedNeuralPISOEngine:
         self.k_main = int(k_main)
         self.k_remap = int(k_remap)
         self.ray_stride = max(1, int(ray_stride))
+        self.bubble_cond_stride = max(1, int(bubble_cond_stride))
+        self.bucket_mult = max(4, int(bucket_mult))
+        self._cached_planes_f64: Any = None
+        self._bubble_dt_accum: float = 0.0
         self.audit_residual = bool(audit_residual)
         self.res_guard_tol = res_guard_tol
         self.remap_guard_tol = remap_guard_tol
@@ -1082,7 +1088,7 @@ class UnifiedNeuralPISOEngine:
         )
         self.runner = CongruenceCUDAGraphRunner(
             model=self.model, amp_dtype=amp_dtype, use_cuda_graph=use_cuda_graph,
-            half_y=self.half_y, bucket_mult=8,
+            half_y=self.half_y, bucket_mult=self.bucket_mult,
         )
 
         nx, ny, nz, nc = self.nx, self.ny, self.nz, self.nc
@@ -1327,16 +1333,16 @@ class UnifiedNeuralPISOEngine:
         uy_w = wp.from_torch(ft.uy_t.view(-1))
         uz_w = wp.from_torch(ft.uz_t.view(-1))
 
-        # Stage 1: Exact Certified MYC PLIC Geometry + FP32 Multi-Bounce Ray-Tracing
+        # Stage 1: Exact Certified MYC PLIC Geometry + FP32 Multi-Bounce Ray-Tracing (strided reuse!)
         t0 = time.perf_counter()
-        planes_f64 = void_plic_planes(st.phi, nx, ny, nz, dx, dx, dx, mirror_y)
-        void_surface_density(st.phi, planes_f64, self._area_f64, nx, ny, nz, dx, dx, dx)
-        st.mc["void_area"] = self._area_f64
-        wp.launch(_f64_cast_to_f32_kernel, dim=3 * nc, inputs=[planes_f64[0], ft._nrm, 3 * nc], device=_DEV)
-        wp.launch(_f64_cast_to_f32_kernel, dim=nc, inputs=[planes_f64[1], ft._alpha, nc], device=_DEV)
-        wp.launch(_f64_cast_to_f32_kernel, dim=nc, inputs=[self._area_f64, ft._area, nc], device=_DEV)
-
-        if step_idx % self.ray_stride == 0:
+        if step_idx % self.ray_stride == 0 or self._cached_planes_f64 is None:
+            planes_f64 = void_plic_planes(st.phi, nx, ny, nz, dx, dx, dx, mirror_y)
+            void_surface_density(st.phi, planes_f64, self._area_f64, nx, ny, nz, dx, dx, dx)
+            self._cached_planes_f64 = planes_f64
+            st.mc["void_area"] = self._area_f64
+            wp.launch(_f64_cast_to_f32_kernel, dim=3 * nc, inputs=[planes_f64[0], ft._nrm, 3 * nc], device=_DEV)
+            wp.launch(_f64_cast_to_f32_kernel, dim=nc, inputs=[planes_f64[1], ft._alpha, nc], device=_DEV)
+            wp.launch(_f64_cast_to_f32_kernel, dim=nc, inputs=[self._area_f64, ft._area, nc], device=_DEV)
             trace_keyhole_rays_device(
                 st.phi, st.fl, st.q_laser_vol,
                 nx, ny, nz, dx, dx, dx,
@@ -1345,6 +1351,15 @@ class UnifiedNeuralPISOEngine:
                 void_planes=planes_f64,
             )
             wp.launch(_f64_cast_to_f32_kernel, dim=nc, inputs=[st.q_laser_vol, ft._q_f32, nc], device=_DEV)
+        else:
+            planes_f64 = self._cached_planes_f64
+            st.mc["void_area"] = self._area_f64
+            # Refresh fast FP32 WLS-MYC normals (~0.15 ms) so Stage 4 VOF always uses fresh current-step normals!
+            wp.launch(
+                _f32_wls_youngs_normals_and_alpha_kernel, dim=nc,
+                inputs=[phi_w, ft._nrm, ft._alpha, nx, ny, nz, int(mirror_y), wp.float32(void_thr)],
+                device=_DEV,
+            )
         t1 = time.perf_counter()
         timings["laser"] = timings.get("laser", 0.0) + (t1 - t0)
 
@@ -1432,11 +1447,14 @@ class UnifiedNeuralPISOEngine:
             has_cap = 1
             hysing_mu_cap_device(st.mesh, st.phi, st.mc["mu_cap_c"], cfg.capillary_theta, dt, cfg.sigma)
         if st.void_bubble_cond is not None:
-            st.void_bubble_cond.update(
-                st.phi, st.T, void_thr,
-                T_boil=float(cfg.T_boil_K), T_liq=float(self.material.T_liq),
-                fl=st.fl, dt=float(dt),
-            )
+            self._bubble_dt_accum += float(dt)
+            if step_idx % self.bubble_cond_stride == 0:
+                st.void_bubble_cond.update(
+                    st.phi, st.T, void_thr,
+                    T_boil=float(cfg.T_boil_K), T_liq=float(self.material.T_liq),
+                    fl=st.fl, dt=float(self._bubble_dt_accum),
+                )
+                self._bubble_dt_accum = 0.0
         t2 = time.perf_counter()
         timings["forces"] = timings.get("forces", 0.0) + (t2 - t1)
 
@@ -1832,6 +1850,8 @@ class UnifiedNeuralPISOEngine:
         self._carry_f32.zero_()
         self._dt_ff_accum = 0.0
         self._az_fracs = []
+        self._cached_planes_f64 = None
+        self._bubble_dt_accum = 0.0
         wp.launch(
             _f32_void_cell_vel_kernel, dim=self.nc,
             inputs=[phi_w, ux_w, uy_w, uz_w, self._carry_f32, self.ny, self.nz, wp.float32(0.0)],

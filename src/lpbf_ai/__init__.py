@@ -75,6 +75,12 @@ from .unified_neural_piso import (
     UnifiedNeuralPISOEngine,
     assemble_viscous_brinkman_batch_gpu,
 )
+from .fused_stencil_warp import (
+    apply7_fused_warp,
+    can_use_fused_warp_stencil,
+    jacobi_step_fused_warp,
+    residual_fused_warp,
+)
 from .long_horizon_distill import (
     HardOperatorBuffer,
     HardOperatorRecord,
@@ -124,6 +130,10 @@ __all__ = [
     "CongruenceCUDAGraphRunner",
     "UnifiedNeuralPISOEngine",
     "assemble_viscous_brinkman_batch_gpu",
+    "apply7_fused_warp",
+    "can_use_fused_warp_stencil",
+    "jacobi_step_fused_warp",
+    "residual_fused_warp",
     "HardOperatorBuffer",
     "HardOperatorRecord",
     "compute_long_horizon_telemetry",

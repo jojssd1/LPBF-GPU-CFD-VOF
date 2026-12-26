@@ -29,6 +29,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .fused_stencil_warp import (
+    apply7_fused_warp,
+    can_use_fused_warp_stencil,
+    jacobi_step_fused_warp,
+    residual_fused_warp,
+)
 from .neural_poisson import apply_gfm_poisson_3d, build_matrix_stencil_features
 
 
@@ -40,7 +46,9 @@ def _apply7_fast(
     diag: torch.Tensor,
     active: torch.Tensor,
 ) -> torch.Tensor:
-    """Differentiable or inference-safe 7-point SPD operator A(p)."""
+    """Differentiable or fused-Warp-accelerated 7-point SPD operator A(p)."""
+    if can_use_fused_warp_stencil(p):
+        return apply7_fused_warp(p, cx, cy, cz, diag, active)
     if not torch.is_grad_enabled():
         pa = p * active
         ap = diag * pa
@@ -55,6 +63,20 @@ def _apply7_fast(
             ap[:, :, :, :, :-1].sub_(cz * pa[:, :, :, :, 1:])
         return ap.mul_(active)
     return apply_gfm_poisson_3d(p, cx, cy, cz, diag, active)
+
+
+def _residual_fast(
+    r_rhs: torch.Tensor,
+    p: torch.Tensor,
+    cx: torch.Tensor,
+    cy: torch.Tensor,
+    cz: torch.Tensor,
+    diag: torch.Tensor,
+    active: torch.Tensor,
+) -> torch.Tensor:
+    if can_use_fused_warp_stencil(p):
+        return residual_fused_warp(r_rhs, p, cx, cy, cz, diag, active)
+    return (r_rhs - _apply7_fast(p, cx, cy, cz, diag, active)) * active
 
 
 def _pad_to_even_3d(
@@ -178,49 +200,68 @@ def galerkin_prolong_3d(
     return e_up[:, :, :nx, :ny, :nz] * act_fine
 
 
+def _conv3d(
+    cin: int,
+    cout: int,
+    kernel_size: int = 3,
+    stride: int = 1,
+    padding: int = 1,
+    dilation: int = 1,
+    bias: bool = True,
+    separable: bool = False,
+) -> nn.Module:
+    """Standard 3D conv or strictly-linear Depthwise-Separable 3D conv (v5.2 Turbo)."""
+    if (not separable) or kernel_size == 1 or cin <= 2:
+        return nn.Conv3d(cin, cout, kernel_size=kernel_size, stride=stride, padding=padding, dilation=dilation, bias=bias)
+    return nn.Sequential(
+        nn.Conv3d(cin, cin, kernel_size=kernel_size, stride=stride, padding=padding, dilation=dilation, groups=cin, bias=False),
+        nn.Conv3d(cin, cout, kernel_size=1, bias=bias),
+    )
+
+
 class _MultiScaleMatrixEncoderV5(nn.Module):
     """4-level nonlinear matrix encoder ingesting EXACT Galerkin stencil features at EVERY level!"""
 
-    def __init__(self, c0: int = 16, c1: int = 24, c2: int = 36, c3: int = 48):
+    def __init__(self, c0: int = 16, c1: int = 24, c2: int = 36, c3: int = 48, separable: bool = False):
         super().__init__()
         # Level 0 (1x)
         self.enc0 = nn.Sequential(
-            nn.Conv3d(8, c0, kernel_size=3, padding=1),
+            _conv3d(8, c0, kernel_size=3, padding=1, separable=separable),
             nn.GELU(),
-            nn.Conv3d(c0, c0, kernel_size=3, padding=1),
+            _conv3d(c0, c0, kernel_size=3, padding=1, separable=separable),
             nn.GELU(),
         )
         self.g0_in = nn.Conv3d(c0, c0, kernel_size=1)
         self.g0_out = nn.Conv3d(c0, c0, kernel_size=1)
 
         # Level 1 (1/2): fuses downsampled m0 + EXACT Galerkin A_1 stencil features (8 ch)!
-        self.down01 = nn.Conv3d(c0, c1, kernel_size=3, stride=2, padding=1)
+        self.down01 = _conv3d(c0, c1, kernel_size=3, stride=2, padding=1, separable=separable)
         self.enc1 = nn.Sequential(
-            nn.Conv3d(c1 + 8, c1, kernel_size=3, padding=1),
+            _conv3d(c1 + 8, c1, kernel_size=3, padding=1, separable=separable),
             nn.GELU(),
-            nn.Conv3d(c1, c1, kernel_size=3, padding=1),
+            _conv3d(c1, c1, kernel_size=3, padding=1, separable=separable),
             nn.GELU(),
         )
         self.g1_in = nn.Conv3d(c1, c1, kernel_size=1)
         self.g1_out = nn.Conv3d(c1, c1, kernel_size=1)
 
         # Level 2 (1/4): fuses downsampled m1 + EXACT Galerkin A_2 stencil features (8 ch)!
-        self.down12 = nn.Conv3d(c1, c2, kernel_size=3, stride=2, padding=1)
+        self.down12 = _conv3d(c1, c2, kernel_size=3, stride=2, padding=1, separable=separable)
         self.enc2 = nn.Sequential(
-            nn.Conv3d(c2 + 8, c2, kernel_size=3, padding=1),
+            _conv3d(c2 + 8, c2, kernel_size=3, padding=1, separable=separable),
             nn.GELU(),
-            nn.Conv3d(c2, c2, kernel_size=3, padding=1),
+            _conv3d(c2, c2, kernel_size=3, padding=1, separable=separable),
             nn.GELU(),
         )
         self.g2_in = nn.Conv3d(c2, c2, kernel_size=1)
         self.g2_out = nn.Conv3d(c2, c2, kernel_size=1)
 
         # Level 3 (1/8): fuses downsampled m2 + EXACT Galerkin A_3 stencil features (8 ch)!
-        self.down23 = nn.Conv3d(c2, c3, kernel_size=3, stride=2, padding=1)
+        self.down23 = _conv3d(c2, c3, kernel_size=3, stride=2, padding=1, separable=separable)
         self.enc3 = nn.Sequential(
-            nn.Conv3d(c3 + 8, c3, kernel_size=3, padding=1),
+            _conv3d(c3 + 8, c3, kernel_size=3, padding=1, separable=separable),
             nn.GELU(),
-            nn.Conv3d(c3, c3, kernel_size=3, padding=1),
+            _conv3d(c3, c3, kernel_size=3, padding=1, separable=separable),
             nn.GELU(),
         )
         self.g3_a = nn.Conv3d(c3, c3, kernel_size=1)
@@ -277,35 +318,37 @@ class OpCondLinearMGv5(nn.Module):
         c3: int = 48,
         n_smooth: int = 2,
         n_coarse_iters: int = 10,
+        separable: bool = False,
     ):
         super().__init__()
         self.c0, self.c1, self.c2, self.c3 = int(c0), int(c1), int(c2), int(c3)
         self.n_smooth = int(n_smooth)
         self.n_coarse_iters = int(n_coarse_iters)
+        self.separable = bool(separable)
 
-        self.mat_encoder = _MultiScaleMatrixEncoderV5(c0=c0, c1=c1, c2=c2, c3=c3)
+        self.mat_encoder = _MultiScaleMatrixEncoderV5(c0=c0, c1=c1, c2=c2, c3=c3, separable=self.separable)
 
         # Strictly linear neural V-cycle (ZERO biases, ZERO nonlinearities on residual path!)
         self.r_in0 = nn.Conv3d(2, c0, kernel_size=3, padding=1, bias=False)
-        self.r_down1 = nn.Conv3d(c0, c1, kernel_size=3, stride=2, padding=1, bias=False)
+        self.r_down1 = _conv3d(c0, c1, kernel_size=3, stride=2, padding=1, bias=False, separable=self.separable)
         self.r_inj1 = nn.Conv3d(1, c1, kernel_size=3, padding=1, bias=False)
 
-        self.r_down2 = nn.Conv3d(c1, c2, kernel_size=3, stride=2, padding=1, bias=False)
+        self.r_down2 = _conv3d(c1, c2, kernel_size=3, stride=2, padding=1, bias=False, separable=self.separable)
         self.r_inj2 = nn.Conv3d(1, c2, kernel_size=3, padding=1, bias=False)
 
-        self.r_down3 = nn.Conv3d(c2, c3, kernel_size=3, stride=2, padding=1, bias=False)
+        self.r_down3 = _conv3d(c2, c3, kernel_size=3, stride=2, padding=1, bias=False, separable=self.separable)
         self.r_inj3 = nn.Conv3d(1, c3, kernel_size=3, padding=1, bias=False)
 
         # Coarsest-level (1/8) global linear neural mixing paired with exact Galerkin A_3 solve
-        self.r_mid1 = nn.Conv3d(c3, c3, kernel_size=3, padding=1, bias=False)
-        self.r_mid2 = nn.Conv3d(c3, c3, kernel_size=3, padding=2, dilation=2, bias=False)
+        self.r_mid1 = _conv3d(c3, c3, kernel_size=3, padding=1, bias=False, separable=self.separable)
+        self.r_mid2 = _conv3d(c3, c3, kernel_size=3, padding=2, dilation=2, bias=False, separable=self.separable)
 
         # Upward linear prolongation & skip projections
-        self.r_up2 = nn.Conv3d(c3, c2, kernel_size=3, padding=1, bias=False)
+        self.r_up2 = _conv3d(c3, c2, kernel_size=3, padding=1, bias=False, separable=self.separable)
         self.r_skip2 = nn.Conv3d(c2, c2, kernel_size=1, bias=False)
-        self.r_up1 = nn.Conv3d(c2, c1, kernel_size=3, padding=1, bias=False)
+        self.r_up1 = _conv3d(c2, c1, kernel_size=3, padding=1, bias=False, separable=self.separable)
         self.r_skip1 = nn.Conv3d(c1, c1, kernel_size=1, bias=False)
-        self.r_up0 = nn.Conv3d(c1, c0, kernel_size=3, padding=1, bias=False)
+        self.r_up0 = _conv3d(c1, c0, kernel_size=3, padding=1, bias=False, separable=self.separable)
         self.r_skip0 = nn.Conv3d(c0, c0, kernel_size=1, bias=False)
 
         # Output linear correction head (initialized small -> Epoch-0 is pure exact 4-level Galerkin MG!)
@@ -337,6 +380,7 @@ class OpCondLinearMGv5(nn.Module):
             hi_i -= 1
         for r_val in order:
             cheb_w.append(1.0 / r_val)
+        self._cheb_w_list = [float(v) for v in cheb_w]
         self.register_buffer("_cheb_w", torch.tensor(cheb_w, dtype=torch.float32), persistent=False)
 
     @property
@@ -391,6 +435,10 @@ class OpCondLinearMGv5(nn.Module):
         w: torch.Tensor,
         n_steps: int,
     ) -> torch.Tensor:
+        if can_use_fused_warp_stencil(z):
+            for _ in range(n_steps):
+                z = jacobi_step_fused_warp(z, r, cx, cy, cz, diag, active, w)
+            return z
         for _ in range(n_steps):
             res = (r - _apply7_fast(z, cx, cy, cz, diag, active)) * active
             z = (z + w * res * inv_d) * active
@@ -414,34 +462,37 @@ class OpCondLinearMGv5(nn.Module):
         inv_d0 = ctx["inv_diag"]
         L1, L2, L3 = ctx["L1"], ctx["L2"], ctx["L3"]
 
-        # ---- 1. Fine Level 0 Pre-Smooth ----
-        z0 = self._jacobi_steps(torch.zeros_like(r), r, cx, cy, cz, diag, active, inv_d0, w0, self.n_smooth)
-        r0_rem = (r - _apply7_fast(z0, cx, cy, cz, diag, active)) * active
+        # ---- 1. Fine Level 0 Pre-Smooth (first step from z=0 is exact w0 * r * inv_d0!) ----
+        z0 = (w0 * r * inv_d0) * active
+        if self.n_smooth > 1:
+            z0 = self._jacobi_steps(z0, r, cx, cy, cz, diag, active, inv_d0, w0, self.n_smooth - 1)
+        r0_rem = _residual_fast(r, z0, cx, cy, cz, diag, active)
 
         # ---- 2. Exact Galerkin V-Cycle Spine (L0 -> L1 -> L2 -> L3 -> L2 -> L1 -> L0) ----
         # Level 1 (1/2)
         r1 = galerkin_restrict_3d(r0_rem, L1["pad_xyz"]) * L1["active"]
-        e1 = self._jacobi_steps(
-            torch.zeros_like(r1), r1, L1["cx"], L1["cy"], L1["cz"], L1["diag"], L1["active"], L1["inv_diag"], w1, 1
-        )
-        r1_rem = (r1 - _apply7_fast(e1, L1["cx"], L1["cy"], L1["cz"], L1["diag"], L1["active"])) * L1["active"]
+        e1 = (w1 * r1 * L1["inv_diag"]) * L1["active"]
+        r1_rem = _residual_fast(r1, e1, L1["cx"], L1["cy"], L1["cz"], L1["diag"], L1["active"])
 
         # Level 2 (1/4)
         r2 = galerkin_restrict_3d(r1_rem, L2["pad_xyz"]) * L2["active"]
-        e2 = self._jacobi_steps(
-            torch.zeros_like(r2), r2, L2["cx"], L2["cy"], L2["cz"], L2["diag"], L2["active"], L2["inv_diag"], w2, 1
-        )
-        r2_rem = (r2 - _apply7_fast(e2, L2["cx"], L2["cy"], L2["cz"], L2["diag"], L2["active"])) * L2["active"]
+        e2 = (w2 * r2 * L2["inv_diag"]) * L2["active"]
+        r2_rem = _residual_fast(r2, e2, L2["cx"], L2["cy"], L2["cz"], L2["diag"], L2["active"])
 
         # Level 3 (1/8) — EXACT GALERKIN GLOBAL CHEBYSHEV SOLVER! (Strictly linear in r, O(1) cost!)
         r3 = galerkin_restrict_3d(r2_rem, L3["pad_xyz"]) * L3["active"]
-        e3 = torch.zeros_like(r3)
         a3, id3 = L3["active"], L3["inv_diag"]
         cx3, cy3, cz3, d3 = L3["cx"], L3["cy"], L3["cz"], L3["diag"]
-        cheb_w = self._cheb_w.to(device=r3.device, dtype=r3.dtype)
-        for k_c in range(self.n_coarse_iters):
-            res3 = (r3 - _apply7_fast(e3, cx3, cy3, cz3, d3, a3)) * a3
-            e3 = (e3 + cheb_w[k_c] * res3 * id3) * a3
+        if can_use_fused_warp_stencil(r3):
+            e3 = (self._cheb_w_list[0] * r3 * id3) * a3
+            for k_c in range(1, self.n_coarse_iters):
+                e3 = jacobi_step_fused_warp(e3, r3, cx3, cy3, cz3, d3, a3, self._cheb_w_list[k_c])
+        else:
+            e3 = torch.zeros_like(r3)
+            cheb_w = self._cheb_w.to(device=r3.device, dtype=r3.dtype)
+            for k_c in range(self.n_coarse_iters):
+                res3 = (r3 - _apply7_fast(e3, cx3, cy3, cz3, d3, a3)) * a3
+                e3 = (e3 + cheb_w[k_c] * res3 * id3) * a3
 
         # Galerkin Prolongation + Post-Smooth back up to Level 0
         e2 = (e2 + galerkin_prolong_3d(e3, L3["fine_shape"], L2["active"])) * L2["active"]
